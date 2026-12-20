@@ -44,6 +44,7 @@ it.skipIf(!existsSync(browserPath))(
             "qr.js",
             "app.js",
             "portal.js",
+            "portal.css",
             "style.css",
             "fa.woff2",
             "latin.woff2",

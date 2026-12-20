@@ -41,8 +41,6 @@ const esc = (value: unknown) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
-const cleanHex = (v: string | undefined, fallback: string) =>
-  v && /^#?[0-9a-f]{6}$/i.test(v) ? v.replace(/^#/, "").toLowerCase() : fallback;
 
 export function browser(ua: string, accept: string, view?: string) {
   if (view === "page" || view === "1") return true;
@@ -77,48 +75,109 @@ export function parseUris(raw: string) {
     .slice(0, 150);
 }
 
-function detectOs(ua: string): "ios" | "android" | "windows" | "mac" | "linux" {
+function parseUriMeta(uri: string) {
+  let proto = "config";
+  let remark = "";
+  let parts: string[] = [];
+  let flag = "🌐";
+  try {
+    const scheme = uri.match(/^([a-z0-9]+):\/\//i)?.[1].toLowerCase() || "cfg";
+    proto = scheme;
+    if (scheme === "vmess") {
+      const json = JSON.parse(
+        new TextDecoder().decode(
+          decode(uri.slice(8).replace(/-/g, "+").replace(/_/g, "/")),
+        ),
+      ) as { ps?: string; add?: string; net?: string; tls?: string };
+      remark = json.ps || json.add || "VMess";
+      parts = [scheme, json.net || "tcp", json.tls || "none"];
+    } else {
+      const u = new URL(uri);
+      remark = decodeURIComponent((u.hash || "").replace(/^#/, "")) || u.hostname;
+      if (scheme === "vless" || scheme === "trojan") {
+        parts = [
+          scheme,
+          u.searchParams.get("type") || "tcp",
+          u.searchParams.get("security") || "none",
+        ];
+      } else {
+        parts = [scheme];
+      }
+    }
+    const f = remark.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u);
+    if (f) flag = f[0];
+  } catch {
+    parts = [proto];
+  }
+  return { remark: remark || proto.toUpperCase(), parts, flag };
+}
+
+function formatBytesSmart(bytes: number, unit: number, langCode: string) {
+  if (!bytes || bytes <= 0) return "0 B";
+  const gb = bytes / unit;
+  if (gb >= 1) return `${Number(gb.toFixed(2)).toLocaleString(langCode)} GB`;
+  const mb = bytes / (unit === GiB ? 1024 ** 2 : 1000 ** 2);
+  if (mb >= 1) return `${Number(mb.toFixed(1)).toLocaleString(langCode)} MB`;
+  const kb = bytes / (unit === GiB ? 1024 : 1000);
+  return `${Number(kb.toFixed(0)).toLocaleString(langCode)} KB`;
+}
+
+function detectOsGroup(ua: string): "android" | "ios" | "desktop" {
   if (/iPhone|iPad|iPod/i.test(ua)) return "ios";
   if (/Android/i.test(ua)) return "android";
-  if (/Macintosh|Mac OS X/i.test(ua)) return "mac";
-  if (/Windows/i.test(ua)) return "windows";
-  return "linux";
+  return "desktop";
 }
 
-interface AppEntry {
-  os: "ios" | "android" | "windows" | "mac" | "linux";
+interface ClientApp {
   name: string;
-  descFa: string;
-  descEn: string;
+  subFa: string;
+  subEn: string;
   scheme: string;
   encode?: boolean;
-  store: string;
-  rec?: boolean;
+  url: string;
 }
 
-const APP_CATALOG: AppEntry[] = [
-  { os: "ios", name: "Streisand", descFa: "ساده و پرسرعت برای آیفون", descEn: "Simple and fast for iOS", scheme: "streisand://import/", store: "https://apps.apple.com/app/streisand/id6450534064", rec: true },
-  { os: "ios", name: "V2Box", descFa: "پشتیبانی کامل از پروتکل‌های جدید", descEn: "Full support for modern protocols", scheme: "v2box://install-sub?url=", encode: true, store: "https://apps.apple.com/app/v2box-v2ray-client/id6446814690" },
-  { os: "ios", name: "Happ", descFa: "رابط کاربری سبک و سریع", descEn: "Lightweight and clean client", scheme: "happ://add/", store: "https://apps.apple.com/app/happ-proxy-utility/id6504287215" },
-  { os: "ios", name: "Hiddify", descFa: "متن‌باز و هوشمند", descEn: "Open-source cross-platform", scheme: "hiddify://import/", store: "https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532" },
-  { os: "android", name: "v2rayNG", descFa: "محبوب‌ترین کلاینت اندروید", descEn: "Most popular Android client", scheme: "v2rayng://install-sub?url=", encode: true, store: "https://github.com/2dust/v2rayNG/releases", rec: true },
-  { os: "android", name: "Hiddify", descFa: "تنظیم خودکار و رابط مدرن", descEn: "Smart routing & modern UI", scheme: "hiddify://import/", store: "https://play.google.com/store/apps/details?id=app.hiddify.com" },
-  { os: "android", name: "Happ", descFa: "سریع و کم‌مصرف", descEn: "Fast and lightweight", scheme: "happ://add/", store: "https://play.google.com/store/apps/details?id=com.happproxy" },
-  { os: "android", name: "Sing-box", descFa: "هسته قدرتمند و به‌روز", descEn: "Powerful modern core", scheme: "sing-box://import-remote-profile?url=", encode: true, store: "https://play.google.com/store/apps/details?id=io.nekohasekai.sfa" },
-  { os: "windows", name: "Hiddify", descFa: "ساده با پشتیبانی کامل", descEn: "Easy setup for Windows", scheme: "hiddify://import/", store: "https://github.com/hiddify/hiddify-app/releases", rec: true },
-  { os: "windows", name: "v2rayN", descFa: "حرفه‌ای و پرطرفدار", descEn: "Popular Windows power client", scheme: "v2rayng://install-sub?url=", encode: true, store: "https://github.com/2dust/v2rayN/releases" },
-  { os: "mac", name: "Streisand", descFa: "سازگار با Apple Silicon", descEn: "Great on Apple Silicon", scheme: "streisand://import/", store: "https://apps.apple.com/app/streisand/id6450534064", rec: true },
-  { os: "mac", name: "Hiddify", descFa: "رابط ساده و زیبا", descEn: "Clean macOS interface", scheme: "hiddify://import/", store: "https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532" },
-  { os: "linux", name: "Hiddify", descFa: "پشتیبانی کامل لینوکس", descEn: "Full Linux desktop app", scheme: "hiddify://import/", store: "https://github.com/hiddify/hiddify-app/releases", rec: true },
-  { os: "linux", name: "Sing-box", descFa: "سبک و پایدار", descEn: "Stable and flexible core", scheme: "sing-box://import-remote-profile?url=", encode: true, store: "https://sing-box.sagernet.org/" },
-];
+const APPS: Record<"android" | "ios" | "desktop", ClientApp[]> = {
+  android: [
+    { name: "v2rayNG", subFa: "محبوب‌ترین کلاینت اندروید", subEn: "Most popular Android client", scheme: "v2rayng://install-sub?url=", encode: true, url: "https://github.com/2dust/v2rayNG/releases" },
+    { name: "Hiddify Next", subFa: "تنظیم خودکار و رابط مدرن", subEn: "Modern smart client", scheme: "hiddify://import/", url: "https://play.google.com/store/apps/details?id=app.hiddify.com" },
+    { name: "sing-box", subFa: "هسته قدرتمند و سبک", subEn: "Fast modern core", scheme: "sing-box://import-remote-profile?url=", encode: true, url: "https://play.google.com/store/apps/details?id=io.nekohasekai.sfa" },
+  ],
+  ios: [
+    { name: "Streisand", subFa: "ساده و پرسرعت برای آیفون", subEn: "Simple and fast on iOS", scheme: "streisand://import/", url: "https://apps.apple.com/app/streisand/id6450534064" },
+    { name: "V2Box", subFa: "پشتیبانی کامل پروتکل‌های جدید", subEn: "Full protocol support", scheme: "v2box://install-sub?url=", encode: true, url: "https://apps.apple.com/app/v2box-v2ray-client/id6446814690" },
+    { name: "Hiddify Next", subFa: "متن‌باز و هوشمند", subEn: "Open-source cross-platform", scheme: "hiddify://import/", url: "https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532" },
+  ],
+  desktop: [
+    { name: "v2rayN (Windows)", subFa: "حرفه‌ای و پرطرفدار ویندوز", subEn: "Popular Windows client", scheme: "v2rayng://install-sub?url=", encode: true, url: "https://github.com/2dust/v2rayN/releases" },
+    { name: "Hiddify (Win / Mac)", subFa: "ساده با پشتیبانی کامل", subEn: "Easy setup for Win/Mac/Linux", scheme: "hiddify://import/", url: "https://github.com/hiddify/hiddify-app/releases" },
+    { name: "sing-box (Desktop)", subFa: "پایدار و به‌روز", subEn: "Stable desktop core", scheme: "sing-box://import-remote-profile?url=", encode: true, url: "https://sing-box.sagernet.org/" },
+  ],
+};
 
-const OS_LABELS: Record<string, [string, string]> = {
-  ios: ["iOS", "iOS"],
-  android: ["اندروید", "Android"],
-  windows: ["ویندوز", "Windows"],
-  mac: ["مک", "macOS"],
-  linux: ["لینوکس", "Linux"],
+// Minimal crisp SVG icons (zero external CDN)
+const I = {
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M5 12l5 5L20 7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg>',
+  globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  db: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
+  pie: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.6A9 9 0 0 1 20.4 9H15z"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v14m0 0-5-5m5 5 5-5"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20V6m0 0-5 5m5-5 5 5"/></svg>',
+  renew: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>',
+  link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.1 0l2.8-2.8a5 5 0 0 0-7.1-7.1L11 4.9M14 11a5 5 0 0 0-7.1 0l-2.8 2.8a5 5 0 0 0 7.1 7.1L13 19.1"/></svg>',
+  qr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h1M20 14v1"/></svg>',
+  cfg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 16l4-4-4-4M10 18h10"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+  dns: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>',
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  dl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3 2 20h20zM12 9v4M12 17h.01"/></svg>',
+  arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 16l-4-4 4-4M17 8l4 4-4 4M3 12h18"/></svg>',
+  send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>',
+  avatar: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-4.4 0-8 2-8 4.5V20h16v-1.5c0-2.5-3.6-4.5-8-4.5Z"/></svg>',
+  zap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8z"/></svg>',
 };
 
 type Stats = {
@@ -355,6 +414,16 @@ function rawResponse(
   );
 }
 
+function buildProtocolBadge(parts: string[]) {
+  return parts
+    .slice(0, 3)
+    .map(
+      (part, i) =>
+        `<span class="proto-part-${i + 1}">${esc(part)}</span>`,
+    )
+    .join('<span class="proto-sep">+</span>');
+}
+
 function renderPortalPage(opts: {
   lang: Awaited<ReturnType<typeof locale>>;
   s: Settings;
@@ -368,7 +437,6 @@ function renderPortalPage(opts: {
   csrfToken: string;
   shared?: Stats;
   hasVpn: boolean;
-  vpnCount: number;
   parts: Part[];
   dnsRecords: {
     stats: Stats;
@@ -394,7 +462,6 @@ function renderPortalPage(opts: {
     csrfToken,
     shared,
     hasVpn,
-    vpnCount,
     parts,
     dnsRecords,
     dnsTotal,
@@ -404,33 +471,29 @@ function renderPortalPage(opts: {
   const { t } = lang;
   const isFa = lang.code === "fa";
   const pooled = !!shared;
-  const format = (n: number) => Number(n.toFixed(2)).toLocaleString(lang.code);
+  const fmt = (n: number) => Number(n.toFixed(2)).toLocaleString(lang.code);
   const fmtDate = (ms: number) =>
     isFa ? toJalali(ms) : new Date(ms).toLocaleDateString(lang.code);
-  const statusPill = (v: string) =>
-    `<span class="sp-pill ${esc(v)}"><i class="sp-dot"></i>${esc(t[v] || v)}</span>`;
-  const deepLink = (a: AppEntry) =>
-    a.scheme + (a.encode ? encodeURIComponent(url) : url);
 
-  const detectedOs = detectOs(ua);
-  const primaryApp =
-    APP_CATALOG.find((a) => a.os === detectedOs && a.rec) ||
-    APP_CATALOG.find((a) => a.os === detectedOs) ||
-    APP_CATALOG[0];
-
-  // Primary summary stats for the sticky hero panel
+  // Unified hero figures
   const primaryStats: Stats | undefined =
     shared ||
     parts[0] ||
     dnsRecords[0]?.stats;
   const primaryUnit = pooled || parts.length ? GiB : GB;
-  const primaryUsed = primaryStats
+  const upBytes = primaryStats?.up ?? 0;
+  const downBytes = primaryStats?.down ?? 0;
+  const usedBytes = primaryStats
     ? !pooled && !parts.length && dnsRecords[0]
-      ? metered(dnsRecords[0].l, primaryStats.down)
-      : primaryStats.up + primaryStats.down
+      ? metered(dnsRecords[0].l, downBytes)
+      : upBytes + downBytes
     : 0;
-  const primaryTotal = primaryStats?.total ?? 0;
-  const primaryRemain = primaryTotal ? Math.max(0, primaryTotal - primaryUsed) : 0;
+  const totalBytes = primaryStats?.total ?? 0;
+  const remainBytes = totalBytes ? Math.max(0, totalBytes - usedBytes) : 0;
+  const remainPct = totalBytes
+    ? Math.max(0, Math.min(100, Math.round((remainBytes / totalBytes) * 100)))
+    : 100;
+
   const allExpiries = [
     ...parts.map((p) => p.expiry),
     ...dnsRecords.map((r) => r.stats.expiry),
@@ -438,154 +501,69 @@ function renderPortalPage(opts: {
   const heroExpiry = allExpiries.length
     ? Math.min(...allExpiries)
     : primaryStats?.expiry ?? 0;
-  const heroDaysLeft =
+  const isExpired = heroExpiry > 0 && heroExpiry <= Date.now();
+  const daysLeft =
     heroExpiry > 0 ? Math.max(0, Math.ceil((heroExpiry - Date.now()) / DAY)) : null;
-  const heroExpiryText =
+
+  const dnsOnlyLink = !parts.length ? dnsRecords[0]?.l : undefined;
+  const expiryText =
     heroExpiry > 0
       ? fmtDate(heroExpiry - 1)
       : heroExpiry < 0
         ? t.onHold
-        : dnsRecords[0]?.l.duration_days && !parts.length
-          ? `${format(dnsRecords[0].l.duration_days)} ${dnsRecords[0].l.duration_days === 1 ? t.dayUnit : t.days.toLocaleLowerCase(lang.code)} · ${t.afterIp}`
+        : dnsOnlyLink?.duration_days
+          ? `${fmt(dnsOnlyLink.duration_days)} ${dnsOnlyLink.duration_days === 1 ? t.dayUnit : t.days.toLocaleLowerCase(lang.code)} · ${t.afterIp}`
           : t.unlimited;
-  const heroPct = primaryTotal ? Math.min(100, Math.round((primaryUsed / primaryTotal) * 100)) : 0;
-  const heroStatus =
+
+  const effectiveStatus =
     shared?.status === "quotaExhausted"
       ? "quotaExhausted"
-      : heroExpiry > 0 && heroExpiry <= Date.now()
+      : isExpired
         ? "expired"
         : subStatus;
+  const isBad = ["expired", "offline", "blocked", "disabled", "quotaExhausted"].includes(
+    effectiveStatus,
+  );
+  const isWarn = effectiveStatus === "pending_ip" || effectiveStatus === "throttled";
+  const heroCls = isBad ? " disconnected" : isWarn ? " pending_ip" : "";
+  const stateCls = isBad ? "alert" : isWarn ? "warn" : "online";
+  const ringColor = isBad
+    ? "#F0655F"
+    : remainPct >= 50
+      ? "#2DD4BF"
+      : remainPct >= 25
+        ? "#F4A94A"
+        : "#F0655F";
 
-  const copyRow = (title: string, value: string, qr = false, tag = "") =>
-    `<div class="sp-copy-row">
-      <div class="sp-copy-meta">
-        <div class="sp-copy-title">${tag ? `<span class="sp-tag">${esc(tag)}</span>` : ""}<small>${esc(title)}</small></div>
-        <code dir="ltr">${esc(value)}</code>
-      </div>
-      <div class="sp-copy-btns">
-        <button type="button" class="sp-btn-sm primary" data-copy>${esc(t.copy)}</button>
-        ${qr && on(s, "dsub_show_qr") ? `<button type="button" class="sp-btn-sm" data-qr>QR</button>` : ""}
-      </div>
-    </div>`;
-
-  const meterCard = (a: Stats, unit: number, link?: Link) => {
-    const used =
-      link?.kind === "dn3-ui" && !pooled
-        ? metered(link, a.down)
-        : a.up + a.down;
-    const expiry =
-      a.expiry > 0
-        ? fmtDate(a.expiry - 1) +
-          " · " +
-          Math.max(0, Math.ceil((a.expiry - Date.now()) / DAY)) +
-          " " +
-          t.days
-        : a.expiry < 0
-          ? t.onHold
-          : link?.kind === "dn3-ui" && link.duration_days
-            ? format(link.duration_days) +
-              " " +
-              (link.duration_days === 1
-                ? t.dayUnit
-                : t.days.toLocaleLowerCase(lang.code)) +
-              " · " +
-              t.afterIp
-            : t.unlimited;
-    const remain = a.total
-      ? format(Math.max(0, a.total - used) / unit) + " GB"
-      : t.unlimited;
-    const pct = a.total ? Math.min(100, Math.round((used / a.total) * 100)) : 0;
-    return `<div class="sp-meter">
-      <div class="sp-line">${statusPill(a.expiry > 0 && a.expiry <= Date.now() ? "expired" : a.status)}<span class="sp-muted">${esc(t.expires)} · ${esc(expiry)}</span></div>
-      ${!pooled && on(s, "dsub_show_chart") && a.total ? `<div class="sp-bar"><div class="sp-bar-fill" style="width:${pct}%"></div></div>` : ""}
-      <div class="sp-line"><span>${esc(t.used)} · ${format(used / unit)} GB</span>${pooled ? "" : `<strong>${esc(t.remaining)} · ${esc(remain)}</strong>`}</div>
-    </div>`;
-  };
+  const heroMainHtml = isExpired
+    ? `<span>${esc(t.expired)}</span>`
+    : daysLeft !== null
+      ? `${daysLeft} <span>${esc(t.days)}</span>`
+      : heroExpiry < 0
+        ? `<span>${esc(t.onHold)}</span>`
+        : dnsOnlyLink?.duration_days
+          ? `${fmt(dnsOnlyLink.duration_days)} <span>${esc(t.days)}</span>`
+          : `<span>${esc(t.unlimited)}</span>`;
 
   const uniqueUris = [...new Set(parts.flatMap((x) => parseUris(x.raw)))];
-  const osList: ("ios" | "android" | "windows" | "mac" | "linux")[] = [
-    detectedOs,
-    ...(["ios", "android", "windows", "mac", "linux"] as const).filter(
-      (x) => x !== detectedOs,
-    ),
-  ];
-
-  const vpnHtml = hasVpn
-    ? `<section class="sp-card">
-        <div class="sp-sec-head"><h2>${esc(t.vpn)}</h2>${parts.length < vpnCount ? statusPill("offline") : !vpnCount ? statusPill("expired") : ""}</div>
-        ${parts.map((x) => meterCard(x, GiB)).join("")}
-        ${copyRow(t.subscription, url, true)}
-        <div class="sp-quick-actions">
-          <a class="sp-cta" href="${esc(deepLink(primaryApp))}">${esc(t.openApp)} ${esc(primaryApp.name)} ↗</a>
-          <button type="button" class="sp-btn-sm" data-share="${esc(url)}">${esc(t.share)}</button>
+  const cfgRowsHtml = uniqueUris
+    .map((uri) => {
+      const m = parseUriMeta(uri);
+      return `<div class="ip-row-item">
+        <div class="ip-details-left">
+          <div class="action-mini-flag">${esc(m.flag)}</div>
+          <div class="ip-meta-block">
+            <div class="ip-address-text en-font">${esc(m.remark)}</div>
+            <span class="ip-protocol-badge-box en-font">${buildProtocolBadge(m.parts)}</span>
+          </div>
         </div>
-        <div class="sp-steps">
-          <span>${esc(t.buyGuideStep1)}</span>
-          <span>${esc(t.buyGuideStep2)}</span>
-          <span>${esc(t.buyGuideStep3)}</span>
+        <div class="ip-row-btns">
+          <button type="button" class="ip-copy-btn" data-qr-val="${esc(uri)}" aria-label="QR">${I.qr}</button>
+          <button type="button" class="ip-copy-btn" data-copy-val="${esc(uri)}">${I.copy} ${esc(t.copy)}</button>
         </div>
-        ${
-          on(s, "dsub_show_apps")
-            ? `<div class="sp-apps">
-                <h3>${esc(t.import)}</h3>
-                <div class="sp-os-tabs" role="tablist">
-                  ${osList
-                    .map(
-                      (os) =>
-                        `<button type="button" role="tab" data-os-tab="${os}" class="sp-os-tab${os === detectedOs ? " active" : ""}">${esc(OS_LABELS[os][isFa ? 0 : 1])}${os === detectedOs ? ` <em class="sp-you">${esc(t.yourDevice)}</em>` : ""}</button>`,
-                    )
-                    .join("")}
-                </div>
-                ${osList
-                  .map(
-                    (os) =>
-                      `<div class="sp-app-grid" data-os-panel="${os}"${os === detectedOs ? "" : " hidden"}>
-                        ${APP_CATALOG.filter((a) => a.os === os)
-                          .map(
-                            (a) => `<div class="sp-app-card">
-                              <div class="sp-app-top">
-                                <strong>${esc(a.name)}</strong>
-                                ${a.rec ? `<span class="sp-rec">${esc(t.recommended)}</span>` : ""}
-                              </div>
-                              <small>${esc(isFa ? a.descFa : a.descEn)}</small>
-                              <div class="sp-app-actions">
-                                <a class="sp-btn-sm primary" href="${esc(deepLink(a))}">${esc(t.openApp)}</a>
-                                <a class="sp-btn-sm" href="${esc(a.store)}" target="_blank" rel="noopener noreferrer">${esc(t.downloadApp)} ↗</a>
-                              </div>
-                            </div>`,
-                          )
-                          .join("")}
-                      </div>`,
-                  )
-                  .join("")}
-              </div>`
-            : ""
-        }
-        ${
-          on(s, "dsub_show_configs") && uniqueUris.length
-            ? `<details class="sp-configs"><summary><span>${esc(t.configs)} (${uniqueUris.length})</span><button type="button" class="sp-btn-sm" data-copy-all="${esc(uniqueUris.join("\n"))}">${esc(t.copyAll)}</button></summary>
-                <div class="sp-cfg-list">
-                  ${uniqueUris
-                    .map((u, i) => {
-                      const proto = u.split(":")[0].toUpperCase();
-                      const hashIdx = u.lastIndexOf("#");
-                      let label = proto + " " + (i + 1);
-                      if (hashIdx > -1) {
-                        try {
-                          label = decodeURIComponent(u.slice(hashIdx + 1)).slice(0, 48) || label;
-                        } catch {
-                          /* keep fallback */
-                        }
-                      }
-                      return copyRow(label, u, true, proto);
-                    })
-                    .join("")}
-                </div>
-              </details>`
-            : ""
-        }
-      </section>`
-    : "";
+      </div>`;
+    })
+    .join("");
 
   const leaseOptions = (l: Link) => {
     const remaining = l.expires_at
@@ -597,46 +575,107 @@ function renderPortalPage(opts: {
       .filter((h) => remaining >= h * 3600000)
       .map(
         (h) =>
-          `<option value="${h}">${format(h)} ${esc(h === 1 ? t.hour : t.hours)}</option>`,
+          `<option value="${h}">${fmt(h)} ${esc(h === 1 ? t.hour : t.hours)}</option>`,
       )
       .join("");
   };
 
-  const dnsHtml = dnsRecords
-    .map(
-      ({ stats, l, ips, addresses, groups }) => `<section class="sp-card sp-dns-card">
-        <div class="sp-sec-head"><h2>${esc(t.dns)}</h2>${statusPill(stats.status)}</div>
-        ${meterCard(stats, pooled ? GiB : GB, l)}
-        ${groups.length ? `<div class="sp-chips">${groups.map((g) => `<span class="sp-chip">${esc(g)}</span>`).join("")}</div>` : ""}
-        <div class="sp-dns-endpoints">
-          ${
-            Object.entries(addresses)
-              .map(([k, v]) => copyRow(k, v, false, k.replace(/\s.*/, "").toUpperCase()))
-              .join("") || `<p class="sp-empty-note">${esc(t.noDnsEndpoint)}</p>`
-          }
+  // Native Smart DNS Live IP Cards (shown right on Dashboard for instant visibility!)
+  const dnsCardsHtml = dnsRecords
+    .map(({ stats, l, ips, addresses, groups }) => {
+      const matched = detectedIp && ips.includes(detectedIp);
+      const hasAnyIp = ips.length > 0;
+      const canActivate =
+        ["active", "pending_ip"].includes(l.status) &&
+        (!l.expires_at || l.expires_at > Date.now());
+      const bannerCls = matched ? "" : hasAnyIp || !detectedIp ? " warn" : " warn";
+      const bannerText = matched
+        ? t.ipMatched
+        : hasAnyIp && detectedIp
+          ? t.ipMismatch
+          : !detectedIp
+            ? t.ipNoDetect
+            : t.ipNotSet;
+      const btnText = matched
+        ? t.ipBtnRefresh
+        : hasAnyIp
+          ? t.ipBtnSwitch
+          : t.ipBtnActivate;
+      const endpointRows = Object.entries(addresses)
+        .map(
+          ([k, v]) => `<div class="ip-row-item">
+            <div class="ip-details-left">
+              <div class="ip-meta-block">
+                <span class="ip-protocol-badge-box en-font">${buildProtocolBadge([k])}</span>
+                <div class="ip-address-text en-font ltr">${esc(v)}</div>
+              </div>
+            </div>
+            <button type="button" class="ip-copy-btn" data-copy-val="${esc(v)}">${I.copy} ${esc(t.copy)}</button>
+          </div>`,
+        )
+        .join("");
+
+      return `<section class="dns-hero-card${!matched && canActivate ? " needs-ip" : ""}">
+        <div class="dns-head">
+          <div class="dns-title">${I.dns}<span>${esc(t.dns)}</span></div>
+          <span class="dns-state-pill ${stats.status === "active" && matched ? "" : stats.status === "expired" || stats.status === "blocked" ? "alert" : "warn"}">${esc(t[stats.status] || stats.status)}</span>
         </div>
-        <div class="sp-ip-status">
-          <div><small>${esc(t.registered)}</small><code dir="ltr">${esc(ips.join(" · ") || "—")}</code></div>
-          ${l.ip_expires_at ? `<div class="sp-lease-note">${esc(t.ipLeaseEnds)} · <bdi dir="ltr"><b>${esc(isFa ? toJalali(l.ip_expires_at, true) : new Date(l.ip_expires_at).toLocaleString(lang.code))}</b></bdi></div>` : ""}
+
+        <div class="ip-compare">
+          <div class="ip-box current${matched ? " matched" : detectedIp ? " mismatch" : ""}">
+            <small>${esc(t.browserIp)}</small>
+            <code dir="ltr">${esc(detectedIp || "—")}</code>
+          </div>
+          <div class="ip-arrow">${I.arrow}</div>
+          <div class="ip-box${hasAnyIp ? (matched ? " matched" : "") : ""}">
+            <small>${esc(t.registered)}</small>
+            <code dir="ltr">${esc(ips.join(" · ") || t.ipUnsetShort)}</code>
+          </div>
         </div>
+
+        <div class="ip-status-banner${bannerCls}">
+          ${matched ? I.check : I.warn}
+          <span>${esc(bannerText)}</span>
+        </div>
+
         ${
-          ["active", "pending_ip"].includes(l.status) &&
-          (!l.expires_at || l.expires_at > Date.now())
-            ? `<div class="sp-ip-box">
-                <p class="sp-current-ip">${esc(t.currentIp)} · <code dir="ltr">${esc(detectedIp || "—")}</code></p>
-                <p class="sp-hint">${esc(t.dnsHint)}</p>
-                <form data-link="${l.id}">
-                  <label>${esc(t.ipLease)}<select name="hours"><option value="0">${esc(t.untilPlanEnd)}</option>${leaseOptions(l)}</select></label>
-                  ${on(s, "manual_ip") ? `<input name="ip" aria-label="${esc(t.manual)}" placeholder="${esc(t.manual)}" dir="ltr">` : ""}
-                  <button type="submit"${!detectedIp && !on(s, "manual_ip") ? " disabled" : ""}>${esc(t.activate)}</button>
-                </form>
-              </div>`
+          canActivate
+            ? `<div class="ip-hint-box">${I.warn}<span>${esc(t.currentIp)} · <code dir="ltr">${esc(detectedIp || "—")}</code> — ${esc(t.ipWarningOffVpn)}</span></div>
+               <form class="dns-form" data-link="${l.id}">
+                 <label>${esc(t.ipLease)}
+                   <select name="hours">
+                     <option value="0">${esc(t.untilPlanEnd)}</option>
+                     ${leaseOptions(l)}
+                   </select>
+                 </label>
+                 ${on(s, "manual_ip") ? `<input name="ip" aria-label="${esc(t.manual)}" placeholder="${esc(t.manual)}" dir="ltr">` : ""}
+                 <button type="submit" class="dns-submit-btn${!matched && hasAnyIp ? " warn" : ""}"${!detectedIp && !on(s, "manual_ip") ? " disabled" : ""}>
+                   ${I.zap}<span>${esc(btnText)}</span>
+                 </button>
+               </form>`
             : ""
         }
-      </section>`,
-    )
+
+        ${
+          l.ip_expires_at
+            ? `<div class="dns-lease-meta"><span>${esc(t.ipLeaseEnds)}</span><bdi dir="ltr" class="en-font"><b>${esc(isFa ? toJalali(l.ip_expires_at, true) : new Date(l.ip_expires_at).toLocaleString(lang.code))}</b></bdi></div>`
+            : ""
+        }
+
+        ${groups.length ? `<div class="dns-chips">${groups.map((g) => `<span class="dns-chip">${esc(g)}</span>`).join("")}</div>` : ""}
+
+        ${
+          endpointRows
+            ? `<div class="action-dropdown-menu">${endpointRows}</div>`
+            : `<p class="ip-hint-box">${esc(t.noDnsEndpoint)}</p>`
+        }
+      </section>`;
+    })
     .join("");
 
+  const hasDns = dnsRecords.length > 0;
+  const activeOs = detectOsGroup(ua);
+  const title = esc(s.dsub_brand || s.store_name);
   const faqItems =
     on(s, "dsub_show_faq") && s.dsub_faq
       ? s.dsub_faq
@@ -644,26 +683,13 @@ function renderPortalPage(opts: {
           .map((line) => line.split("|").map((p) => p.trim()))
           .filter(([q, a]) => q && a)
       : [];
-  const faqHtml = faqItems.length
-    ? `<section class="sp-card"><h2>${esc(t.faq)}</h2><div class="sp-faq">${faqItems
-        .map(
-          ([q, a]) =>
-            `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`,
-        )
-        .join("")}</div></section>`
-    : "";
 
-  const accent = cleanHex(s.dsub_accent_color, "6366f1");
-  const secondary = cleanHex(s.dsub_secondary_color, "06b6d4");
-  const title = esc(s.dsub_brand || s.store_name);
-  const style = s.dsub_style || "modern";
-  const cards = s.dsub_card_style || "rounded";
-  const density = s.dsub_density || "comfortable";
-  const theme = style === "cyberpunk" ? "dark" : s.dsub_theme || "auto";
-
+  // Default dark mode (user's template), respecting light/auto preference
+  const initTheme = s.dsub_theme === "light" ? "light" : "dark";
   const labels = Object.fromEntries(
     [
       "copied",
+      "copiedShort",
       "allCopied",
       "slow",
       "badIP",
@@ -676,122 +702,281 @@ function renderPortalPage(opts: {
       "disabled",
       "badLease",
       "quotaExhausted",
-      "copiedShort",
     ].map((k) => [k, t[k] || k]),
   );
 
-  // Note: When using `sp-bar-fill` width, CSP `default-src 'self'` allows `<link href="/api/theme.css">` and `<progress>` without inline style!
-  // Let's replace the inline `style="width:..."` inside sp-bar with a native `<progress>` bar so strict CSP has zero inline styles!
-  const cleanVpnHtml = vpnHtml.replace(
-    /<div class="sp-bar"><div class="sp-bar-fill" style="width:(\d+)%"><\/div><\/div>/g,
-    '<progress class="sp-progress" max="100" value="$1"></progress>',
-  );
-  const cleanDnsHtml = dnsHtml.replace(
-    /<div class="sp-bar"><div class="sp-bar-fill" style="width:(\d+)%"><\/div><\/div>/g,
-    '<progress class="sp-progress" max="100" value="$1"></progress>',
-  );
+  const deepLink = (a: ClientApp) =>
+    a.scheme + (a.encode ? encodeURIComponent(url) : url);
+
+  const appsPanels = (["android", "ios", "desktop"] as const)
+    .map(
+      (os) => `<div data-os-panel="${os}"${os === activeOs ? "" : " hidden"}>
+        ${APPS[os]
+          .map(
+            (a) => `<div class="client-card-item">
+              <div class="client-info-side">
+                <div class="client-icon-box">${I.dl}</div>
+                <div>
+                  <div class="client-title-text">${esc(a.name)}</div>
+                  <div class="client-subtitle-text">${esc(isFa ? a.subFa : a.subEn)}</div>
+                </div>
+              </div>
+              <div class="client-actions">
+                ${hasVpn ? `<a class="client-btn primary" href="${esc(deepLink(a))}">${esc(t.directAdd)}</a>` : ""}
+                <a class="client-btn" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(t.downloadApp)}</a>
+              </div>
+            </div>`,
+          )
+          .join("")}
+      </div>`,
+    )
+    .join("");
 
   return `<!doctype html>
-<html lang="${lang.code}" dir="${lang.dir}" data-theme="${esc(theme)}" data-style="${esc(style)}" data-cards="${esc(cards)}" data-density="${esc(density)}">
+<html lang="${lang.code}" dir="${lang.dir}" data-theme="${esc(initTheme)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#${accent}">
+<meta name="theme-color" content="#090C11">
 <meta name="csrf" content="${csrfToken}">
-<title>${title}</title>
+<title>${title} · ${esc(subName)}</title>
 <link rel="icon" href="/mark.svg">
-<link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/api/theme.css?a=${accent}&amp;b=${secondary}">
+<link rel="stylesheet" href="/portal.css">
 </head>
-<body class="portal" data-labels="${esc(JSON.stringify(labels))}">
-<div class="sp-bg" aria-hidden="true"></div>
-<main class="sp-wrap">
-  <header class="sp-head">
-    <div class="sp-brand">
-      ${s.dsub_logo_url ? `<img src="${esc(s.dsub_logo_url)}" alt="">` : '<i class="mark"></i>'}
-      <div><strong>${title}</strong><small>${esc(subName)}</small></div>
-    </div>
-    <div class="sp-head-actions">
-      ${style !== "cyberpunk" ? `<button type="button" class="sp-icon-btn" id="spThemeToggle" aria-label="${esc(t.changeTheme)}" title="${esc(t.changeTheme)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>` : ""}
-      ${isPreview ? "" : `<select aria-label="${esc(t.language)}" id="spLang">${lang.languages.map((l) => `<option value="${l.code}" ${l.code === lang.code ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>`}
-    </div>
-  </header>
+<body class="sub-body" data-labels="${esc(JSON.stringify(labels))}">
 
-  ${s.dsub_notice ? `<div class="sp-note"><span>🔔</span><p>${esc(s.dsub_notice)}</p></div>` : ""}
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="tealWave" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5EEAD4"/>
+      <stop offset="50%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#0F9E90"/>
+    </linearGradient>
+  </defs>
+</svg>
 
-  <div class="sp-layout">
-    <div class="sp-left">
-      <div class="sp-hero">
-        <div class="sp-hero-top">
-          <h1>${esc(subName)}</h1>
-          ${statusPill(heroStatus)}
-        </div>
-        <div class="sp-big-wrap">
-          <div class="sp-big" data-countup="${(primaryUsed / primaryUnit).toFixed(2)}">${format(primaryUsed / primaryUnit)}</div>
-          <div class="sp-big-unit"><bdi>GB</bdi> · <span>${esc(t.used)}</span></div>
-        </div>
-        ${
-          on(s, "dsub_show_chart") && primaryTotal
-            ? `<progress class="sp-hero-progress" max="${primaryTotal}" value="${primaryUsed}"></progress>
-               <div class="sp-hero-sub"><span>${heroPct}%</span><span>${format(primaryTotal / primaryUnit)} GB</span></div>`
-            : ""
-        }
-        <div class="sp-hero-actions">
-          ${subTrial ? "" : `<a class="sp-hero-btn primary" href="${esc(renew)}">${esc(t.renew)}</a>`}
-          <a class="sp-hero-btn" href="${esc(support)}">${esc(t.support)}</a>
-        </div>
+<header class="sub-header">
+  <div class="profile-container">
+    <div class="profile-img-wrapper">
+      <div class="profile-img ${stateCls}">
+        ${s.dsub_logo_url ? `<img src="${esc(s.dsub_logo_url)}" alt="">` : I.avatar}
       </div>
-
-      <div class="sp-tiles">
-        <div class="sp-tile">
-          <small>${esc(t.total)}</small>
-          <b>${primaryTotal ? format(primaryTotal / primaryUnit) + " GB" : esc(t.unlimited)}</b>
-        </div>
-        <div class="sp-tile">
-          <small>${esc(t.remaining)}</small>
-          <b>${primaryTotal ? format(primaryRemain / primaryUnit) + " GB" : esc(t.unlimited)}</b>
-        </div>
-        <div class="sp-tile">
-          <small>${esc(t.expires)}</small>
-          <b>${esc(heroExpiryText)}</b>
-        </div>
-        <div class="sp-tile">
-          <small>${heroDaysLeft !== null ? esc(t.daysLeft) : esc(t.upload) + " / " + esc(t.downloadLabel)}</small>
-          <b>${heroDaysLeft !== null ? format(heroDaysLeft) + " " + esc(t.days) : primaryStats ? `${format(primaryStats.up / primaryUnit)} / ${format(primaryStats.down / primaryUnit)} GB` : "—"}</b>
-        </div>
-      </div>
+      <span class="online-dot ${stateCls}"></span>
+      <span class="online-status-text ${stateCls}">${esc(t[effectiveStatus] || effectiveStatus)}</span>
     </div>
-
-    <div class="sp-right">
-      ${
-        shared
-          ? `<section class="sp-card">
-              <div class="sp-sec-head"><h2>${esc(t.sharedQuota)}</h2>${shared.status === "quotaExhausted" ? statusPill(shared.status) : ""}</div>
-              ${on(s, "dsub_show_chart") && shared.total ? `<progress class="sp-progress" max="${shared.total}" value="${shared.up + shared.down}"></progress>` : ""}
-              <div class="sp-line"><span>${esc(t.used)} · ${format((shared.up + shared.down) / GiB)} GB</span><strong>${esc(t.remaining)} · ${shared.total ? format(Math.max(0, shared.total - shared.up - shared.down) / GiB) + " GB" : esc(t.unlimited)}</strong></div>
-            </section>`
-          : ""
-      }
-      ${cleanVpnHtml}
-      ${cleanDnsHtml}
-      ${dnsRecords.length < dnsTotal ? `<section class="sp-card">${esc(t.dns)} · ${statusPill("offline")}</section>` : ""}
-      ${faqHtml}
+    <div class="user-info">
+      <div class="user-name">
+        <span class="wave-icon"><svg viewBox="0 0 24 24"><path d="M7 23h7.5c2.2 0 4-1.8 4-4v-7.5c0-.8-.7-1.5-1.5-1.5s-1.5.7-1.5 1.5V11h-.5V4.5c0-.8-.7-1.5-1.5-1.5S12 3.7 12 4.5V11h-.5V2.5c0-.8-.7-1.5-1.5-1.5S8.5 1.7 8.5 2.5V11h-.5V5.5c0-.8-.7-1.5-1.5-1.5S5 4.7 5 5.5v10.3c-.6-.7-1.5-1.1-2.4-.9-.9.2-1.5 1.1-1.4 2 .2 1.9 2 4.2 3.8 5.4C5.7 22.7 6.3 23 7 23z" fill="url(#tealWave)"/></svg></span>
+        <span>${esc(t.greeting)}</span>
+        <span class="username-text">${esc(subName)}</span>
+      </div>
+      <small class="brand-sub">${title}</small>
     </div>
   </div>
+  <div class="header-icons">
+    ${
+      isPreview
+        ? ""
+        : `<div class="lang-container">
+             <button type="button" class="header-icon" id="langBtn">${I.globe}<span class="en-font">${esc(lang.code.toUpperCase())}</span></button>
+             <div class="lang-dropdown" id="langMenu">
+               ${lang.languages.map((l) => `<a href="?view=page&amp;lang=${encodeURIComponent(l.code)}" class="${l.code === lang.code ? "active" : ""}">${esc(l.name)}</a>`).join("")}
+             </div>
+           </div>`
+    }
+    <button type="button" class="header-icon" id="themeBtn" aria-label="${esc(t.changeTheme)}">${I.moon}</button>
+  </div>
+</header>
 
-  <footer class="sp-foot">
-    ${s.dsub_footer_text ? `<p>${esc(s.dsub_footer_text)}</p>` : ""}
-    <a href="${esc(support)}">${esc(t.support)}</a>
-  </footer>
+<main id="screen-dashboard" class="app-screen active-screen">
+  <section class="subscription-card${heroCls}">
+    <div class="status-right">
+      <div class="active-badge">
+        <span class="status-dot-ring">${isBad ? I.x : I.check}</span>
+        <span>${esc(t[effectiveStatus] || effectiveStatus)}</span>
+      </div>
+      <div class="days-left en-font">${heroMainHtml}</div>
+      <div class="expire-date">${esc(t.expires)} · ${esc(expiryText)}</div>
+    </div>
+    <div class="progress-circle" data-pct="${remainPct}" data-color="${ringColor}">
+      <div class="radar-sweep"></div>
+      <div class="progress-text">
+        <span class="percent en-font">${remainPct}%</span>
+        <span class="label">${esc(t.remaining)}</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="stats-card">
+    <div class="stat-item">
+      <div class="stat-header-row">
+        <span class="stat-icon-wrapper c-blue">${I.db}</span>
+        <span class="stat-title">${esc(t.totalVolume)}</span>
+      </div>
+      <div class="stat-value accent en-font ltr">${totalBytes ? formatBytesSmart(totalBytes, primaryUnit, lang.code) : esc(t.unlimited)}</div>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item">
+      <div class="stat-header-row">
+        <span class="stat-icon-wrapper c-teal">${I.pie}</span>
+        <span class="stat-title">${esc(t.totalUsage)}</span>
+      </div>
+      <div class="stat-value en-font ltr">${formatBytesSmart(usedBytes, primaryUnit, lang.code)}</div>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item">
+      <div class="stat-header-row">
+        <span class="stat-icon-wrapper c-blue">${I.down}</span>
+        <span class="stat-title">${esc(t.downloadLabel)}</span>
+      </div>
+      <div class="stat-value en-font ltr">${formatBytesSmart(downBytes, primaryUnit, lang.code)}</div>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item">
+      <div class="stat-header-row">
+        <span class="stat-icon-wrapper c-amber">${I.up}</span>
+        <span class="stat-title">${esc(t.upload)}</span>
+      </div>
+      <div class="stat-value en-font ltr">${formatBytesSmart(upBytes, primaryUnit, lang.code)}</div>
+    </div>
+  </section>
+
+  ${
+    shared
+      ? `<section class="shared-strip">
+           <div class="shared-head"><span>${esc(t.sharedQuota)}</span><span>${shared.total ? Math.min(100, Math.round(((shared.up + shared.down) / shared.total) * 100)) + "%" : "∞"}</span></div>
+           ${on(s, "dsub_show_chart") && shared.total ? `<progress class="shared-bar" max="${shared.total}" value="${shared.up + shared.down}"></progress>` : ""}
+           <div class="shared-meta">
+             <span>${esc(t.used)} · ${fmt((shared.up + shared.down) / GiB)} GB</span>
+             <strong>${esc(t.remaining)} · ${shared.total ? fmt(Math.max(0, shared.total - shared.up - shared.down) / GiB) + " GB" : esc(t.unlimited)}</strong>
+           </div>
+         </section>`
+      : ""
+  }
+
+  ${dnsCardsHtml}
+  ${dnsRecords.length < dnsTotal ? `<div class="ip-status-banner alert">${I.warn}<span>${esc(t.dns)} · ${esc(t.offline)}</span></div>` : ""}
+
+  <section class="promo-card">
+    <div class="promo-text">${s.dsub_notice ? esc(s.dsub_notice) : esc(t.promoCta)}</div>
+    <div class="promo-buttons">
+      ${subTrial ? "" : `<a href="${esc(renew)}" class="promo-btn primary">${I.renew}<span>${esc(t.renewSub)}</span></a>`}
+      <a href="${esc(support)}" class="promo-btn">${I.send}<span>${esc(t.support)}</span></a>
+    </div>
+  </section>
+
+  <section class="details-grid">
+    <div class="detail-card">
+      <span class="label">${esc(t.totalUsage)}</span>
+      <span class="value en-font ltr">${formatBytesSmart(usedBytes, primaryUnit, lang.code)}</span>
+    </div>
+    <div class="detail-card">
+      <span class="label">${esc(t.remaining)}</span>
+      <span class="value accent-value en-font ltr">${totalBytes ? remainPct + "%" : "∞"}</span>
+    </div>
+    <div class="detail-card">
+      <span class="label">${esc(t.remainingVolume)}</span>
+      <span class="value${isBad ? " alert-value" : ""}">${pooled ? (totalBytes ? `<span class="ltr">${fmt(remainBytes / primaryUnit)} GB</span>` : esc(t.unlimited)) : `${esc(t.remaining)} · ${totalBytes ? fmt(remainBytes / primaryUnit) + " GB" : esc(t.unlimited)}`}</span>
+    </div>
+    <div class="detail-card">
+      <span class="label">${esc(t.daysLeft)}</span>
+      <span class="value en-font">${daysLeft !== null ? `${daysLeft} ${esc(t.days)}` : "—"}</span>
+    </div>
+  </section>
+
+  <section class="actions-grid">
+    ${
+      subTrial
+        ? `<a class="action-card renew" href="${esc(support)}">${I.send}<span class="action-label">${esc(t.support)}</span></a>`
+        : `<a class="action-card renew" href="${esc(renew)}">${I.renew}<span class="action-label">${esc(t.renewSub)}</span></a>`
+    }
+    <button type="button" class="action-card link" id="btnCopySub" data-sub-url="${esc(url)}">
+      ${I.link}<span class="action-label" id="lblCopySub">${esc(t.copySubLink)}</span>
+    </button>
+    ${
+      on(s, "dsub_show_qr")
+        ? `<button type="button" class="action-card qr" data-qr data-qr-val="${esc(url)}">${I.qr}<span class="action-label">${esc(t.qrCodeLabel)}</span></button>`
+        : `<button type="button" class="action-card qr" disabled>${I.qr}<span class="action-label">${esc(t.qrCodeLabel)}</span></button>`
+    }
+    <button type="button" class="action-card config" id="btnToggleCfg"${on(s, "dsub_show_configs") && uniqueUris.length ? "" : " disabled"}>
+      ${I.cfg}<span class="action-label">${esc(t.copyConfig)}</span>
+    </button>
+  </section>
+
+  ${
+    on(s, "dsub_show_configs") && uniqueUris.length
+      ? `<div class="action-dropdown-container" id="cfgDropdown">
+           <div class="action-dropdown-menu">
+             <button type="button" class="copy-all-btn" data-copy-all="${esc(uniqueUris.join("\n"))}">${I.copy}<span>${esc(t.copyAll)} (${uniqueUris.length})</span></button>
+             ${cfgRowsHtml}
+           </div>
+         </div>`
+      : ""
+  }
+
+  ${
+    faqItems.length
+      ? `<div class="section-title">${esc(t.faq)}</div>
+         <div class="faq-card">${faqItems.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("")}</div>`
+      : ""
+  }
+
+  ${
+    s.dsub_footer_text
+      ? `<footer class="sub-footer"><span>${esc(s.dsub_footer_text)}</span><a href="${esc(support)}">${esc(t.support)}</a></footer>`
+      : ""
+  }
 </main>
 
 ${
-  hasVpn
-    ? `<div class="sp-dock" aria-hidden="true"><a class="sp-cta" href="${esc(deepLink(primaryApp))}">${esc(t.openApp)} ${esc(primaryApp.name)} ↗</a></div>`
+  hasDns
+    ? `<section id="screen-dns" class="app-screen">
+         <div class="section-title">${esc(t.dnsSetupGuide)}</div>
+         <div class="guide-card">
+           <div class="guide-step"><b>۱</b><span>${esc(t.dnsStep1)}</span></div>
+           <div class="guide-step"><b>۲</b><span>${esc(t.dnsStep2)}</span></div>
+           <div class="guide-step"><b>۳</b><span>${esc(t.dnsStep3)}</span></div>
+         </div>
+         <div class="section-title">${esc(t.dnsEndpointsTitle)}</div>
+         ${dnsRecords
+           .map(
+             (r) => `<div class="action-dropdown-menu" style="margin-bottom:12px">${
+               Object.entries(r.addresses)
+                 .map(
+                   ([k, v]) => `<div class="ip-row-item">
+                     <div class="ip-details-left"><div class="ip-meta-block"><span class="ip-protocol-badge-box en-font">${buildProtocolBadge([k])}</span><div class="ip-address-text en-font ltr">${esc(v)}</div></div></div>
+                     <button type="button" class="ip-copy-btn" data-copy-val="${esc(v)}">${I.copy} ${esc(t.copy)}</button>
+                   </div>`,
+                 )
+                 .join("") || `<p class="ip-hint-box">${esc(t.noDnsEndpoint)}</p>`
+             }</div>`,
+           )
+           .join("")}
+       </section>`
     : ""
 }
 
-<dialog><div id="qr"></div><form method="dialog"><button type="submit">${esc(t.close)}</button></form></dialog>
+<section id="screen-download" class="app-screen">
+  <div class="section-title">${esc(t.appsTab)}</div>
+  <div class="download-os-tabs">
+    <button type="button" class="os-tab-btn${activeOs === "android" ? " active-tab" : ""}" data-os-tab="android">${esc(t.androidTab)}</button>
+    <button type="button" class="os-tab-btn${activeOs === "ios" ? " active-tab" : ""}" data-os-tab="ios">${esc(t.iosTab)}</button>
+    <button type="button" class="os-tab-btn${activeOs === "desktop" ? " active-tab" : ""}" data-os-tab="desktop">${esc(t.desktopTab)}</button>
+  </div>
+  ${appsPanels}
+</section>
+
+<nav class="bottom-nav">
+  <button type="button" class="nav-item active" data-screen="dashboard">${I.home}<span>${esc(t.dashboardTab)}</span></button>
+  ${hasDns ? `<button type="button" class="nav-item" data-screen="dns">${I.dns}<span>${esc(t.dnsTab)}</span></button>` : ""}
+  <button type="button" class="nav-item" data-screen="download">${I.dl}<span>${esc(t.appsTab)}</span></button>
+</nav>
+
+<dialog>
+  <div id="qr"></div>
+  <p class="qr-caption" id="qrCaption"></p>
+  <form method="dialog"><button type="submit">${esc(t.close)}</button></form>
+</dialog>
 <output role="status" hidden></output>
 <script type="module" src="/portal.js"></script>
 </body>
@@ -913,7 +1098,6 @@ export async function portal(c: C) {
       csrfToken: await csrf(e, token),
       shared,
       hasVpn: items.some((l) => l.kind === "3x-ui"),
-      vpnCount: vpn.length,
       parts,
       dnsRecords: records,
       dnsTotal: dns.length,
@@ -929,13 +1113,8 @@ export async function portalPreview(c: C) {
   const s: Settings = {
     ...saved,
     dsub_theme: q("theme") || saved.dsub_theme,
-    dsub_style: q("style") || saved.dsub_style,
-    dsub_accent_color: q("accent") || saved.dsub_accent_color,
-    dsub_secondary_color: q("secondary") || saved.dsub_secondary_color,
-    dsub_card_style: q("cards") || saved.dsub_card_style,
-    dsub_density: q("density") || saved.dsub_density,
     dsub_brand: q("brand") ?? saved.dsub_brand,
-    dsub_notice: q("notice") ?? (saved.dsub_notice || "نمونه اطلاعیه بالای صفحه اشتراک"),
+    dsub_notice: q("notice") ?? saved.dsub_notice,
     dsub_footer_text: q("footer") ?? saved.dsub_footer_text,
     dsub_show_chart: "true",
     dsub_show_apps: "true",
@@ -956,7 +1135,6 @@ export async function portalPreview(c: C) {
     support: "#",
     csrfToken: "preview",
     hasVpn: true,
-    vpnCount: 1,
     parts: [
       {
         up: 2.1 * GiB,
@@ -964,7 +1142,7 @@ export async function portalPreview(c: C) {
         total: 50 * GiB,
         expiry: Date.now() + 18 * DAY,
         status: "active",
-        raw: "vless://00000000-0000-0000-0000-000000000000@demo.example:443#Germany-VIP\ntrojan://demo@demo.example:443#Netherlands-Fast",
+        raw: "vless://00000000-0000-0000-0000-000000000000@demo.example:443?type=ws&security=tls#🇩🇪 Germany-VIP",
         type: "text/plain",
       },
     ],
@@ -977,7 +1155,7 @@ export async function portalPreview(c: C) {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy":
-        "default-src 'self'; img-src 'self' https: data:; script-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'",
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; script-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'",
     },
   });
 }

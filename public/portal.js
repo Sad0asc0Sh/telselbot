@@ -10,6 +10,34 @@ function toast(s) {
   toastTimer = setTimeout(() => (out.hidden = true), 3200);
 }
 
+// Apply circular conic-gradient progress ring (CSP-safe)
+document.querySelectorAll(".progress-circle[data-pct]").forEach((ring) => {
+  const pct = Math.max(0, Math.min(100, Number(ring.dataset.pct || 0)));
+  const color = ring.dataset.color || "#2DD4BF";
+  ring.style.background = `conic-gradient(${color} 0% ${pct}%, rgba(255, 255, 255, 0.08) ${pct}% 100%)`;
+});
+
+// Theme toggle (persisted)
+const savedTheme = localStorage.getItem("sub-theme");
+if (savedTheme === "light" || savedTheme === "dark") {
+  document.documentElement.dataset.theme = savedTheme;
+}
+document.querySelector("#themeBtn")?.addEventListener("click", () => {
+  const next =
+    document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("sub-theme", next);
+});
+
+// Language dropdown
+const langBtn = document.querySelector("#langBtn");
+const langMenu = document.querySelector("#langMenu");
+langBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  langMenu?.classList.toggle("show");
+});
+document.addEventListener("click", () => langMenu?.classList.remove("show"));
+
 async function copyText(text, btn) {
   try {
     if (navigator.clipboard?.writeText) {
@@ -26,13 +54,15 @@ async function copyText(text, btn) {
     }
     if (navigator.vibrate) navigator.vibrate(20);
     if (btn) {
-      const prev = btn.textContent;
-      btn.textContent = "✓ " + (labels.copiedShort || labels.copied || "OK");
+      const prev = btn.innerHTML;
       btn.classList.add("copied");
+      const labelNode = btn.querySelector(".action-label");
+      if (labelNode) labelNode.textContent = labels.copiedShort || labels.copied || "OK";
+      else btn.textContent = "✓ " + (labels.copiedShort || labels.copied || "OK");
       setTimeout(() => {
-        btn.textContent = prev;
+        btn.innerHTML = prev;
         btn.classList.remove("copied");
-      }, 1300);
+      }, 1600);
     }
     return true;
   } catch {
@@ -41,61 +71,58 @@ async function copyText(text, btn) {
   }
 }
 
-// Theme toggle (persisted in localStorage)
-const savedTheme = localStorage.getItem("sp-theme");
-if (
-  savedTheme &&
-  document.documentElement.dataset.style !== "cyberpunk" &&
-  ["light", "dark"].includes(savedTheme)
-) {
-  document.documentElement.dataset.theme = savedTheme;
-}
-document.querySelector("#spThemeToggle")?.addEventListener("click", () => {
-  const html = document.documentElement;
-  const dark =
-    html.dataset.theme === "dark" ||
-    (html.dataset.theme === "auto" &&
-      matchMedia("(prefers-color-scheme: dark)").matches);
-  const next = dark ? "light" : "dark";
-  html.dataset.theme = next;
-  localStorage.setItem("sp-theme", next);
-});
-
-// Language switcher
-const langSelect = document.querySelector("#spLang");
-if (langSelect) {
-  langSelect.onchange = (e) =>
-    (location.search = "?view=page&lang=" + encodeURIComponent(e.target.value));
-}
-
-// Smooth count-up for hero GB figure
-const bigEl = document.querySelector(".sp-big[data-countup]");
-if (
-  bigEl &&
-  !matchMedia("(prefers-reduced-motion: reduce)").matches
-) {
-  const target = parseFloat(bigEl.dataset.countup || "0");
-  if (target > 0) {
-    const start = performance.now();
-    const dur = 850;
-    const lang = document.documentElement.lang || "fa";
-    const step = (now) => {
-      const p = Math.min(1, (now - start) / dur);
-      const eased = 1 - Math.pow(1 - p, 4);
-      bigEl.textContent = Number((target * eased).toFixed(2)).toLocaleString(lang);
-      if (p < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+async function openQr(value) {
+  try {
+    const { default: qr } = await import("/qr.js");
+    qr.stringToBytes = (s) => Array.from(new TextEncoder().encode(s));
+    const q = qr(0, "M");
+    q.addData(value);
+    q.make();
+    document.querySelector("#qr").innerHTML = q.createSvgTag({
+      cellSize: 5,
+      scalable: true,
+    });
+    const cap = document.querySelector("#qrCaption");
+    if (cap) cap.textContent = value;
+    document.querySelector("dialog").showModal();
+  } catch {
+    toast(labels.error || "Error");
   }
 }
 
-// OS app directory tabs
+// Copy subscription link action card
+document.querySelector("#btnCopySub")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  if (await copyText(btn.dataset.subUrl || location.href, btn)) {
+    toast(labels.copied || "Copied");
+  }
+});
+
+// Toggle expandable configs list
+document.querySelector("#btnToggleCfg")?.addEventListener("click", () => {
+  document.querySelector("#cfgDropdown")?.classList.toggle("show");
+});
+
+// Click delegation: bottom nav, OS tabs, copy, copy-all, QR
 document.addEventListener("click", async (e) => {
-  const tab = e.target.closest("[data-os-tab]");
-  if (tab) {
-    const os = tab.dataset.osTab;
+  const nav = e.target.closest("[data-screen]");
+  if (nav) {
+    const target = nav.dataset.screen;
+    document.querySelectorAll(".app-screen").forEach((scr) =>
+      scr.classList.toggle("active-screen", scr.id === "screen-" + target),
+    );
+    document.querySelectorAll(".nav-item").forEach((it) =>
+      it.classList.toggle("active", it === nav),
+    );
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+
+  const osTab = e.target.closest("[data-os-tab]");
+  if (osTab) {
+    const os = osTab.dataset.osTab;
     document.querySelectorAll("[data-os-tab]").forEach((t) =>
-      t.classList.toggle("active", t === tab),
+      t.classList.toggle("active-tab", t === osTab),
     );
     document.querySelectorAll("[data-os-panel]").forEach((p) => {
       p.hidden = p.dataset.osPanel !== os;
@@ -103,70 +130,41 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  const copyAll = e.target.closest("[data-copy-all]");
-  if (copyAll) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (await copyText(copyAll.dataset.copyAll || "", copyAll))
-      toast(labels.allCopied || labels.copied);
+  const qrBtn = e.target.closest("[data-qr-val]");
+  if (qrBtn) {
+    await openQr(qrBtn.dataset.qrVal || "");
     return;
   }
 
-  const shareBtn = e.target.closest("[data-share]");
-  if (shareBtn) {
-    const url = shareBtn.dataset.share;
-    if (navigator.share) {
-      await navigator.share({ url }).catch(() => undefined);
-    } else if (await copyText(url, shareBtn)) {
-      toast(labels.copied);
+  const copyAll = e.target.closest("[data-copy-all]");
+  if (copyAll) {
+    if (await copyText(copyAll.dataset.copyAll || "", copyAll)) {
+      toast(labels.allCopied || labels.copied);
     }
     return;
   }
 
-  const button = e.target.closest("[data-copy],[data-qr]");
-  if (!button) return;
-  const row = button.closest(".sp-copy-row");
-  const value = row?.querySelector("code")?.textContent || "";
-  if (button.hasAttribute("data-copy")) {
-    if (await copyText(value, button)) toast(labels.copied);
-  } else {
-    try {
-      const { default: qr } = await import("/qr.js");
-      qr.stringToBytes = (s) => Array.from(new TextEncoder().encode(s));
-      const q = qr(0, "M");
-      q.addData(value);
-      q.make();
-      document.querySelector("#qr").innerHTML = q.createSvgTag({
-        cellSize: 5,
-        scalable: true,
-      });
-      document.querySelector("dialog").showModal();
-    } catch {
-      toast(labels.error);
+  const copyBtn = e.target.closest("[data-copy-val]");
+  if (copyBtn) {
+    if (await copyText(copyBtn.dataset.copyVal || "", copyBtn)) {
+      toast(labels.copied || "Copied");
     }
   }
 });
 
-// Mobile sticky bottom CTA dock via IntersectionObserver
-const mainCta = document.querySelector(".sp-quick-actions .sp-cta");
-const dock = document.querySelector(".sp-dock");
-if (mainCta && dock && "IntersectionObserver" in window) {
-  const io = new IntersectionObserver(
-    ([entry]) => {
-      dock.classList.toggle("visible", !entry.isIntersecting);
-      dock.setAttribute("aria-hidden", String(entry.isIntersecting));
-    },
-    { threshold: 0.1 },
-  );
-  io.observe(mainCta);
-}
+// Close QR dialog on backdrop click
+document.querySelector("dialog")?.addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.close();
+});
 
-// Smart DNS IP activation forms
+// Native Smart DNS IP activation forms
 for (const form of document.querySelectorAll("form[data-link]"))
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const button = form.querySelector("button");
+    const button = form.querySelector("button[type=submit]");
+    const prev = button.innerHTML;
     button.disabled = true;
+    button.textContent = "…";
     try {
       const r = await fetch(
         location.pathname.replace(/^\/sub\/smart\//, "/s/") + "/dns-ip",
@@ -187,6 +185,7 @@ for (const form of document.querySelectorAll("form[data-link]"))
       location.reload();
     } catch (err) {
       toast(labels[err.message] || labels.error);
+      button.innerHTML = prev;
       button.disabled = false;
     }
   };
