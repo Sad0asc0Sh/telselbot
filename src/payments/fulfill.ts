@@ -4,7 +4,6 @@ import {
   Problem,
   query,
   required,
-  rows,
   run,
   random,
   base,
@@ -18,7 +17,18 @@ import {
 import { settings } from "../config/settings-schema";
 import { getOrder, type Order } from "../financial";
 import { provider } from "../providers";
-import type { Quota } from "../providers/types";
+import { newLimit, type Quota } from "../providers/types";
+import { GB, dnsPanelEnd } from "../providers/dn3ui";
+import { GiB } from "../providers/threexui";
+import {
+  bundled,
+  bundleBytes,
+  byteShare,
+  measureQuota,
+  metered,
+  reconcileQuota,
+} from "../services/quota";
+import { links, lockLinks, unlockLinks } from "../services/subscriptions";
 import { refreshStatus } from "../services/dns";
 import { send } from "../telegram/api";
 import { locale } from "../i18n";
@@ -26,28 +36,31 @@ export interface Snapshot {
   plan: Plan;
   targets: Target[];
   mode: "incremental" | "full" | "carry";
+  shared?: { bytes: number };
 }
 export const service = (e: Env, id: string) =>
-  required<Subscription>(e, "SELECT * FROM subscriptions WHERE id=?", id);
-export const links = (e: Env, id: string) =>
-  rows<Link>(
+  required<Subscription & { trial: number }>(
     e,
-    `SELECT l.*,p.kind FROM subscription_links l JOIN panels p ON p.id=l.panel_id WHERE l.subscription_id=? ORDER BY l.id LIMIT 4`,
+    `SELECT s.*,(p.trial=1 OR o.kind='trial') AS trial
+     FROM subscriptions s JOIN orders o ON o.id=s.order_id JOIN plans p ON p.id=s.plan_id WHERE s.id=?`,
     id,
   );
+export { links };
 async function initialize(e: Env, o: Order, s: Snapshot) {
   const { plan } = s,
     now = Date.now();
   const inserts = [
     query(
       e,
-      `INSERT OR IGNORE INTO subscriptions VALUES(?,?,?,?,?,'processing',?)`,
+      `INSERT OR IGNORE INTO subscriptions(id,order_id,telegram_id,plan_id,sub_token,status,created_at,quota_bytes)
+       VALUES(?,?,?,?,?,'processing',?,?)`,
       o.id,
       o.id,
       o.telegram_id,
       plan.id,
       random(32),
       now,
+      bundled(s.targets) ? bundleBytes(plan.volume_gb) : null,
     ),
   ];
   for (const t of s.targets) {
@@ -80,6 +93,17 @@ async function initialize(e: Env, o: Order, s: Snapshot) {
   }
   await e.DB.batch(inserts);
 }
+type RenewalStep = Quota & {
+  endsAt?: number;
+  nominalBytes?: number;
+  quotaPaused?: boolean;
+};
+const renewal = (s: Snapshot) => ({
+  days: s.plan.duration_days,
+  gb: s.plan.volume_gb,
+  resetUsage: s.mode !== "incremental",
+  preserveRemaining: s.mode === "carry",
+});
 async function provision(
   e: Env,
   o: Order,
@@ -94,18 +118,30 @@ async function provision(
     const inboundIds = JSON.parse(l.inbound_ids);
     const exists =
       retry && (await p.recoverCreate(l.client_name, l.sub_id, inboundIds));
+    const vpn = s.targets.filter((t) => t.kind === "3x-ui");
+    const bytes = bundled(s.targets) ? bundleBytes(l.volume_gb) : 0;
+    const grant = bytes
+      ? byteShare(
+          bytes,
+          vpn.length,
+          vpn.findIndex((t) => t.panel_id === l.panel_id),
+        )
+      : 0;
+    const enabled = !bytes || grant > 0;
     if (!exists)
       await p.createClient({
         email: l.client_name,
         days: l.duration_days,
-        gb: l.volume_gb,
+        gb: bytes ? Math.max(1, grant) / GiB : l.volume_gb,
+        enabled,
         inboundIds,
         subId: l.sub_id,
         expiresAt: l.expires_at,
       });
     await run(
       e,
-      `UPDATE subscription_links SET external_client_id=client_name,status='active' WHERE id=?`,
+      `UPDATE subscription_links SET external_client_id=client_name,status='active',quota_paused=? WHERE id=?`,
+      Number(!enabled),
       l.id,
     );
     return;
@@ -118,24 +154,29 @@ async function provision(
   );
   if (step?.status === "done") return;
   check(l.status !== "deleted" && l.status !== "processing", "conflict");
-  const reset = s.mode !== "incremental";
+  const r = renewal(s),
+    reset = r.resetUsage;
   const done = query(
     e,
     `INSERT OR REPLACE INTO order_steps VALUES(?,?,'{}','done')`,
     o.id,
     l.id,
   );
-  if (l.status === "pending_ip") {
-    const gb =
-      reset && s.mode !== "carry"
-        ? s.plan.volume_gb
-        : l.volume_gb + s.plan.volume_gb;
+  if (l.status === "pending_ip" && !l.external_client_id) {
+    const bytes =
+      s.shared?.bytes ??
+      newLimit(Math.round(l.volume_gb * GB), l.metered_bytes, r, GB);
     await e.DB.batch([
       query(
         e,
-        "UPDATE subscription_links SET duration_days=duration_days+?,volume_gb=? WHERE id=?",
-        s.plan.duration_days,
-        s.plan.volume_gb ? gb : 0,
+        `UPDATE subscription_links SET duration_days=duration_days+?,volume_gb=?,
+         expires_at=?,metered_bytes=?,counter_bytes=0 WHERE id=?`,
+        r.days,
+        bytes / (s.shared ? GiB : GB),
+        l.expires_at > 0 && r.days
+          ? Math.max(l.expires_at, Date.now()) + r.days * DAY
+          : l.expires_at,
+        reset ? 0 : l.metered_bytes,
         l.id,
       ),
       done,
@@ -146,14 +187,56 @@ async function provision(
   check(l.external_client_id, "conflict");
   const id = l.external_client_id;
   // Persist absolute limits before contacting an upstream. A retry replays the same values.
-  const q: Quota = step
-    ? JSON.parse(step.payload)
-    : await p.prepareRenewal(id, {
-        days: s.plan.duration_days,
-        gb: s.plan.volume_gb,
-        resetUsage: reset,
-        preserveRemaining: s.mode === "carry",
-      });
+  let q: RenewalStep;
+  if (step) q = JSON.parse(step.payload);
+  else {
+    if (p.kind === "dn3-ui") {
+      const c = await p.getClient(id);
+      check(c.name === l.client_name, "conflict", 409);
+      const endsAt = r.days
+        ? Math.max(l.expires_at, Date.now()) + r.days * DAY
+        : l.expires_at;
+      const expiresAt =
+        l.ip_expires_at && endsAt
+          ? Math.min(l.ip_expires_at, endsAt)
+          : l.ip_expires_at || endsAt;
+      const nominalBytes = newLimit(
+        Math.round(l.volume_gb * GB),
+        metered(l, c.used_bytes),
+        r,
+        GB,
+      );
+      q = {
+        endsAt,
+        expiresAt: dnsPanelEnd(expiresAt),
+        nominalBytes,
+        bytes:
+          !nominalBytes || reset
+            ? nominalBytes
+            : Math.max(
+                1,
+                nominalBytes - (metered(l, c.used_bytes) - c.used_bytes),
+              ),
+        enabled:
+          l.status !== "pending_ip" && (!expiresAt || expiresAt > Date.now()),
+      };
+    } else {
+      // A shared renewal calculates carry-over once for the whole subscription.
+      q = await p.prepareRenewal(
+        id,
+        s.shared ? { ...r, preserveRemaining: false } : r,
+      );
+    }
+    if (s.shared) {
+      // A finite shared renewal cannot grant traffic before all targets finish.
+      // A disabled 3X-UI client with a zero limit also stays off during reset.
+      q.bytes = 0;
+      q.nominalBytes = s.shared.bytes;
+      q.pooled = s.shared.bytes > 0;
+      q.quotaPaused = q.pooled && (q.enabled ?? true);
+      q.enabled = (q.enabled ?? true) && !q.quotaPaused;
+    }
+  }
   if (!step)
     await run(
       e,
@@ -176,9 +259,18 @@ async function provision(
   await e.DB.batch([
     query(
       e,
-      `UPDATE subscription_links SET status='active',expires_at=?,reminded_at=0,volume_gb=? WHERE id=?`,
-      q.expiresAt,
-      q.bytes / (p.kind === "3x-ui" ? 1024 ** 3 : 1e9),
+      `UPDATE subscription_links SET status=?,expires_at=?,reminded_at=0,volume_gb=?,
+       quota_paused=?,metered_bytes=CASE WHEN ? THEN 0 ELSE metered_bytes END,
+       counter_bytes=CASE WHEN ? THEN 0 ELSE counter_bytes END WHERE id=?`,
+      p.kind === "dn3-ui" && l.status === "pending_ip"
+        ? "pending_ip"
+        : "active",
+      q.endsAt ?? q.expiresAt,
+      (q.nominalBytes ?? q.bytes) /
+        (q.pooled || s.shared || p.kind === "3x-ui" ? GiB : GB),
+      Number(!!q.quotaPaused),
+      Number(reset),
+      Number(reset),
       l.id,
     ),
     done,
@@ -196,24 +288,39 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
   if (!o) return getOrder(e, id);
   const sid = o.kind === "topup" ? null : o.subscription_id || id;
   let held = false;
+  let shared: Snapshot["shared"];
   try {
     if (sid) {
       const s = JSON.parse(o.snapshot) as Snapshot;
       if (o.kind !== "renew") await initialize(e, o, s);
       if (o.kind === "renew") {
-        const time = Date.now();
-        held = !!(await run(
-          e,
-          `UPDATE subscription_links SET locked_until=? WHERE subscription_id=? AND NOT EXISTS(SELECT 1 FROM subscription_links WHERE subscription_id=? AND locked_until>?)`,
-          time + 120000,
-          sid,
-          sid,
-          time,
-        ));
+        held = await lockLinks(e, sid);
         check(held, "busy", 409);
       }
       const targets = await links(e, sid);
       check(targets.length === s.targets.length && targets.length <= 3);
+      if (o.kind === "renew" && bundled(targets) && !s.shared) {
+        const current = await service(e, sid);
+        const readings = await measureQuota(e, targets);
+        const used = readings.reduce((sum, l) => sum + l.used, 0);
+        const r = renewal(s);
+        const rawBytes = newLimit(
+          current.quota_bytes ?? bundleBytes(s.plan.volume_gb),
+          used,
+          r,
+          GiB,
+        );
+        const bytes = r.gb ? Math.max(1, rawBytes) : 0;
+        check(Number.isSafeInteger(bytes), "invalid");
+        s.shared = { bytes };
+        await run(
+          e,
+          "UPDATE orders SET snapshot=? WHERE id=?",
+          JSON.stringify(s),
+          id,
+        );
+      }
+      shared = s.shared;
       const results = await Promise.allSettled(
         targets.map((l) => provision(e, o, l, s, retry)),
       );
@@ -232,7 +339,24 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
         id,
       ),
       ...(sid ? [refreshStatus(e, sid)] : []),
+      ...(shared
+        ? [
+            query(
+              e,
+              "UPDATE subscriptions SET quota_bytes=?,quota_checked_at=0 WHERE id=?",
+              shared.bytes,
+              sid,
+            ),
+          ]
+        : []),
     ]);
+    if (held && sid && shared?.bytes) {
+      // The new allowance is committed. The scheduled poll also retries
+      // activation if a panel becomes unavailable after the commit.
+      await reconcileQuota(e, sid, shared.bytes, Date.now()).catch(
+        () => undefined,
+      );
+    }
     return { ...o, status: "fulfilled", subscription_id: sid };
   } catch (err) {
     const contended =
@@ -250,12 +374,7 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
     );
     return { ...o, status };
   } finally {
-    if (held)
-      await run(
-        e,
-        "UPDATE subscription_links SET locked_until=0 WHERE subscription_id=?",
-        sid,
-      );
+    if (held && sid) await unlockLinks(e, sid);
   }
 }
 export async function notifyOrder(e: Env, o: Order) {

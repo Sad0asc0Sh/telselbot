@@ -2,8 +2,11 @@ import { it, expect } from "vitest";
 import { env } from "./env";
 import { guarded, restore, snapshot } from "../src/services/backup";
 import { required, rows, run, open, seal } from "../src/core";
-import { seed } from "./panels";
+import { panels, seed } from "./panels";
 import { adjust } from "../src/financial";
+import { checkout } from "../src/payments";
+import { GiB } from "../src/providers/threexui";
+import { vi } from "vitest";
 it("round trips the complete encrypted schema including foreign keys and rejects tampering", async () => {
   const e = env();
   expect(await required(e, "PRAGMA foreign_keys")).toEqual({ foreign_keys: 1 });
@@ -46,4 +49,52 @@ it("rejects oversize Telegram streams with and without content-length", async ()
   expect(await new Response(guarded(new Response("abc"), 3)).text()).toBe(
     "abc",
   );
+});
+it("restores a pre-migration snapshot and assigns one quota to a legacy bundle", async () => {
+  const e = env();
+  panels();
+  try {
+    await seed(e);
+    await adjust(e, 1, 100, "start");
+    const order = await checkout(e, 1, {
+      plan: 1,
+      method: "wallet",
+      key: "legacy",
+    });
+    const file = await snapshot(e);
+    const doc = JSON.parse(
+      await open(e, JSON.parse(file).encrypted, "store-snapshot-v1"),
+    );
+    for (const [table, added] of [
+      ["panels", 1],
+      ["subscriptions", 2],
+      ["subscription_links", 4],
+    ] as const) {
+      const i = doc.tables.indexOf(table);
+      doc.schema[i] = doc.schema[i].slice(0, -added);
+      doc.data[i] = JSON.stringify(
+        JSON.parse(doc.data[i]).map((data: unknown[]) => data.slice(0, -added)),
+      );
+    }
+    await restore(
+      e,
+      JSON.stringify({
+        version: 1,
+        encrypted: await seal(e, JSON.stringify(doc), "store-snapshot-v1"),
+      }),
+    );
+    expect(
+      await required(
+        e,
+        "SELECT quota_bytes FROM subscriptions WHERE id=?",
+        order.id,
+      ),
+    ).toEqual({ quota_bytes: 20 * GiB });
+    expect(
+      await required(e, "SELECT dns_endpoints FROM panels WHERE id=1"),
+    ).toEqual({ dns_endpoints: "{}" });
+    expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

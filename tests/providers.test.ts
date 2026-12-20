@@ -1,8 +1,8 @@
 import { it, expect, afterEach, vi } from "vitest";
-import { panels, dnsClient, vpnClient, seed } from "./panels";
+import { panels, dnsClient, dnsIngress, vpnClient, seed } from "./panels";
 import { env } from "./env";
 import { ThreeXUI, GiB } from "../src/providers/threexui";
-import { Dn3UI, endpoints } from "../src/providers/dn3ui";
+import { Dn3UI, endpoints, publicDns } from "../src/providers/dn3ui";
 import { DAY, run, required } from "../src/core";
 import { activate } from "../src/services/dns";
 afterEach(() => {
@@ -147,9 +147,9 @@ it("preserves DNS fields on PUT and uses decimal quotas and enabled listeners", 
   });
   expect(clients[0].limit_gb).toBeCloseTo(16.77);
   expect(clients[0].used_bytes).toBe(0);
-  expect(endpoints(await d.getSettings())).toEqual({
-    "DNS IPv4": "203.0.113.2",
-    DoH: "https://resolver.example:2053/resolve",
+  expect(endpoints(await d.getSettings(), dnsIngress)).toEqual({
+    DNS: dnsIngress.dns,
+    DoH: dnsIngress.doh,
   });
 });
 it("normalizes changed DNS addresses, rejects invalid IPs and encodes ID path segments", async () => {
@@ -189,7 +189,7 @@ it("rejects an active or unmanaged IP owner then reclaims only a matching inacti
     );
     await run(
       e,
-      "INSERT INTO subscriptions VALUES(?,?,1,1,?,?,0)",
+      "INSERT INTO subscriptions(id,order_id,telegram_id,plan_id,sub_token,status,created_at) VALUES(?,?,1,1,?,?,0)",
       id,
       id,
       id,
@@ -277,16 +277,61 @@ it("requires DNS enforcement and preserves disabled listener privacy", async () 
   );
   await expect(d.testConnection()).rejects.toThrow("whitelist");
   expect(
-    endpoints({
-      server_ip: "192.0.2.2",
-      general: { domain: "dns.example", port: 443, whitelist: true },
-      dns: {
-        listeners: [
-          { ip: "0.0.0.0", port: 853, proto: "dot", enabled: true },
-          { ip: "0.0.0.0", port: 853, proto: "doq", enabled: true },
-          { ip: "0.0.0.0", port: 53, proto: "tcp", enabled: false },
-        ],
+    endpoints(
+      {
+        server_ip: "192.0.2.2",
+        general: { domain: "dns.example", port: 443, whitelist: true },
+        dns: {
+          listeners: [
+            { ip: "0.0.0.0", port: 853, proto: "dot", enabled: true },
+            { ip: "0.0.0.0", port: 853, proto: "doq", enabled: true },
+            { ip: "0.0.0.0", port: 53, proto: "tcp", enabled: false },
+          ],
+        },
       },
+      {
+        dns: dnsIngress.dns,
+        dot: "tls://dns.example.net",
+        doq: "quic://dns.example.net:853",
+      },
+    ),
+  ).toEqual({
+    DoT: "tls://dns.example.net",
+    DoQ: "quic://dns.example.net:853",
+  });
+});
+it("accepts only public ingress addresses and never reads listener addresses for customers", async () => {
+  for (const dns of [
+    "127.0.0.1:1153",
+    "10.0.0.1",
+    "169.254.169.254",
+    "192.168.1.1",
+    "[::1]",
+    "[fd00::1]",
+    "localhost",
+    "test.lan",
+    "1.1.1.1:0",
+  ])
+    expect(() => publicDns({ dns })).toThrow("badDnsEndpoint");
+  for (const doh of [
+    "https://127.0.0.1/dns-query",
+    "https://user:secret@resolver.example.net/dns-query",
+    "http://resolver.example.net/dns-query",
+  ])
+    expect(() => publicDns({ doh })).toThrow("badDnsEndpoint");
+  expect(
+    publicDns({
+      ...dnsIngress,
+      dns: "9.9.9.9:5353",
+      dot: "tls://dns.example.net",
+      doq: "quic://dns.example.net:8853",
     }),
-  ).toEqual({ DoT: "tls://dns.example", DoQ: "quic://dns.example:853" });
+  ).toEqual({
+    dns: "9.9.9.9:5353",
+    doh: dnsIngress.doh,
+    dot: "tls://dns.example.net",
+    doq: "quic://dns.example.net:8853",
+  });
+  panels();
+  expect(endpoints(await d.getSettings(), {})).toEqual({});
 });

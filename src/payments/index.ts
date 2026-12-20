@@ -27,6 +27,18 @@ export interface Intent {
   discount?: string;
   key: string;
 }
+export async function paymentMethods(e: Env, s: Settings) {
+  const methods: ("wallet" | "card" | "gateway")[] = [];
+  if (on(s, "wallet_enabled")) methods.push("wallet");
+  if (on(s, "card_to_card_enabled") && s.card_number) methods.push("card");
+  if (
+    on(s, "crypto_payment_enabled") &&
+    s.gateway_url &&
+    (await one(e, "SELECT 1 FROM settings WHERE key='gateway_secret'"))
+  )
+    methods.push("gateway");
+  return methods;
+}
 export async function checkout(
   e: Env,
   uid: number,
@@ -62,6 +74,7 @@ export async function checkout(
           method !== "trial",
         "conflict",
       );
+      check(!sub.trial, "trialNoRenew", 409);
       planId = sub.plan_id;
       kind = "renew";
     } else {
@@ -116,17 +129,20 @@ export async function checkout(
     }
   } else {
     check(
-      on(s, "wallet_enabled") && ["card", "gateway"].includes(method),
+      on(s, "wallet_enabled") && (method === "card" || method === "gateway"),
       "disabled",
+    );
+    check(
+      (await paymentMethods(e, s)).includes(method),
+      "topupUnavailable",
+      409,
     );
     amount = integer(input.amount, Number(s.min_amount_wallet_topup), 1e12);
   }
   if (!amount && !admin && method !== "trial") method = "wallet";
   if (method === "wallet" && amount) check(on(s, "wallet_enabled"), "disabled");
-  if (method === "card")
-    check(on(s, "card_to_card_enabled") && s.card_number, "setup");
-  if (method === "gateway")
-    check(on(s, "crypto_payment_enabled") && s.gateway_url, "setup");
+  if (kind !== "topup" && (method === "card" || method === "gateway"))
+    check((await paymentMethods(e, s)).includes(method), "setup");
   const order = await place(e, {
     request_key: key,
     kind,

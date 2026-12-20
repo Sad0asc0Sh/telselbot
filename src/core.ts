@@ -33,6 +33,7 @@ export interface Panel {
   base_url: string;
   sub_base_url: string;
   token: string;
+  dns_endpoints: string;
   enabled: number;
 }
 export interface Plan {
@@ -65,6 +66,10 @@ export interface Link extends Target {
   expires_at: number;
   duration_days: number;
   volume_gb: number;
+  ip_expires_at: number;
+  metered_bytes: number;
+  counter_bytes: number;
+  quota_paused: number;
 }
 export interface Subscription {
   id: string;
@@ -72,6 +77,7 @@ export interface Subscription {
   plan_id: number;
   status: string;
   sub_token: string;
+  quota_bytes: number | null;
 }
 export const DAY = 86400000;
 export class Problem extends Error {

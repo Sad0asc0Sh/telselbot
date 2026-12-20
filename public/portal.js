@@ -47,6 +47,7 @@ for (const form of document.querySelectorAll("form[data-link]"))
           },
           body: JSON.stringify({
             link_id: Number(form.dataset.link),
+            hours: Number(form.elements.hours.value),
             ip: form.elements.ip?.value.trim(),
           }),
         },

@@ -36,6 +36,11 @@ const tables = [
   "jobs",
   "events",
 ];
+const addedColumns: Record<string, number> = {
+  panels: 1,
+  subscriptions: 2,
+  subscription_links: 4,
+};
 const TABLE_LIMIT = 1_800_000,
   SNAPSHOT_LIMIT = 7_000_000;
 export const DNS_MAX = 48 * 1024 * 1024;
@@ -102,15 +107,20 @@ export async function restore(e: Env, file: string) {
     throw new Problem("invalid");
   }
   const schema = await columns(e);
+  const oldSchema = schema.map((cols, i) =>
+    cols.slice(0, cols.length - (addedColumns[tables[i]] || 0)),
+  );
+  const legacy = JSON.stringify(doc.schema) === JSON.stringify(oldSchema);
   check(
     doc.version === 1 &&
-      JSON.stringify(doc.schema) === JSON.stringify(schema) &&
+      (legacy || JSON.stringify(doc.schema) === JSON.stringify(schema)) &&
       JSON.stringify(doc.tables) === JSON.stringify(tables) &&
       doc.data.length === tables.length,
   );
   // Database identifiers come exclusively from the local schema. The file contains only bound data.
   const inserts = tables.map((t, i) => {
     const value = doc.data[i];
+    const cols = (legacy ? oldSchema : schema)[i];
     check(
       typeof value === "string" &&
         value.startsWith("[") &&
@@ -118,7 +128,7 @@ export async function restore(e: Env, file: string) {
     );
     return query(
       e,
-      `INSERT INTO "${t}" SELECT ${schema[i].map((_, j) => `json_extract(value,'$[${j}]')`).join(",")} FROM json_each(?)`,
+      `INSERT INTO "${t}" (${cols.map((c) => '"' + c + '"').join(",")}) SELECT ${cols.map((_, j) => `json_extract(value,'$[${j}]')`).join(",")} FROM json_each(?)`,
       value,
     );
   });
@@ -128,6 +138,16 @@ export async function restore(e: Env, file: string) {
       .reverse()
       .map((t) => query(e, 'DELETE FROM "' + t + '"')),
     ...inserts,
+    ...(legacy
+      ? [
+          query(
+            e,
+            `UPDATE subscriptions SET quota_bytes=(
+      SELECT CAST(ROUND(MAX(l.volume_gb)*1073741824) AS INTEGER) FROM subscription_links l WHERE l.subscription_id=subscriptions.id
+    ) WHERE (SELECT COUNT(DISTINCT p.kind) FROM subscription_links l JOIN panels p ON p.id=l.panel_id WHERE l.subscription_id=subscriptions.id)=2`,
+          ),
+        ]
+      : []),
   ]);
   await Promise.all(
     ["settings", "languages"].map((k) =>

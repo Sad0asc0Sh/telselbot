@@ -1,5 +1,9 @@
 import { vi } from "vitest";
 import { run, seal, user, encode, encoder, type Env } from "../src/core";
+export const dnsIngress = {
+  dns: "9.9.9.9",
+  doh: "https://dns-ingress.example.net/dns-query",
+};
 export async function seed(e: Env, bundle = true) {
   await user(e, 1, "Ali");
   for (const [id, kind, base] of [
@@ -8,12 +12,13 @@ export async function seed(e: Env, bundle = true) {
   ] as const) {
     await run(
       e,
-      "INSERT INTO panels(id,kind,name,base_url,sub_base_url,token) VALUES(?,?,?,?,'https://sub.example/sub',?)",
+      "INSERT INTO panels(id,kind,name,base_url,sub_base_url,token,dns_endpoints) VALUES(?,?,?,?,'https://sub.example/sub',?,?)",
       id,
       kind,
       kind,
       base,
       await seal(e, "apikey", "panel:" + base),
+      JSON.stringify(id === 1 ? dnsIngress : {}),
     );
   }
   await run(e, "INSERT INTO categories(name) VALUES('cat')");
@@ -67,6 +72,7 @@ export function panels() {
   }[] = [];
   let clients: any[] = [];
   let vpn = { ...vpnClient };
+  let traffic = { up: 2 * 1024 ** 3, down: 1 * 1024 ** 3 };
   const api = vi.fn(async (input: string, options: RequestInit = {}) => {
     const url = new URL(input),
       path = url.pathname.replace(/^.*\/(api\/v1|panel\/api)/, ""),
@@ -94,7 +100,12 @@ export function panels() {
     if (url.host === "api.telegram.org")
       return Response.json({ ok: true, result: {} });
     if (url.host === "vpn.example") {
-      if (path === "/clients/add") vpn = body.client;
+      if (path === "/clients/add") {
+        vpn = body.client;
+        traffic = { up: 0, down: 0 };
+      }
+      if (path.startsWith("/clients/resetTraffic/"))
+        traffic = { up: 0, down: 0 };
       if (path.startsWith("/clients/update/")) {
         const required = [
           "id",
@@ -119,10 +130,10 @@ export function panels() {
           ? { client: vpn, inboundIds: [2, 3] }
           : path.includes("traffic/")
             ? {
-                up: 2 * 1024 ** 3,
-                down: 1 * 1024 ** 3,
+                ...traffic,
                 total: vpn.totalGB,
                 expiryTime: vpn.expiryTime,
+                enable: vpn.enable,
               }
             : path.endsWith("/list")
               ? [{ id: 2 }, { id: 3 }]
@@ -131,11 +142,11 @@ export function panels() {
     }
     if (path === "/settings")
       return Response.json({
-        general: { domain: "resolver.example", port: 2053, whitelist: true },
-        server_ip: "203.0.113.2",
+        general: { domain: "127.0.0.1", port: 2053, whitelist: true },
+        server_ip: "127.0.0.1",
         dns: {
           listeners: [
-            { proto: "udp", enabled: true, port: 53 },
+            { proto: "udp", enabled: true, port: 1153, ip: "127.0.0.1" },
             { proto: "doh", enabled: true, port: 0, path: "/resolve" },
             { proto: "dot", enabled: false, port: 853 },
           ],
@@ -163,5 +174,13 @@ export function panels() {
     return Response.json(c);
   });
   vi.stubGlobal("fetch", api);
-  return { calls, clients, api };
+  return {
+    calls,
+    clients,
+    api,
+    vpn: () => vpn,
+    setTraffic: (up: number, down: number) => {
+      traffic = { up, down };
+    },
+  };
 }

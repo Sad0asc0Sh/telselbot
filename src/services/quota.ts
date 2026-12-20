@@ -1,0 +1,256 @@
+import {
+  check,
+  query,
+  one,
+  rows,
+  run,
+  type Env,
+  type Link,
+  type Target,
+} from "../core";
+import { provider } from "../providers";
+import { GiB } from "../providers/threexui";
+import { GB } from "../providers/dn3ui";
+import { links, lockLinks, unlockLinks } from "./subscriptions";
+
+export const bundled = (targets: Target[]) =>
+  new Set(targets.map((t) => t.kind)).size === 2;
+export const bundleBytes = (gb: number) =>
+  gb ? Math.max(1, Math.round(gb * GiB)) : 0;
+
+// Keep previously observed bytes when a panel resets or a DNS client is replaced.
+export function metered(link: Link, counter?: number) {
+  return (
+    link.metered_bytes +
+    (counter === undefined
+      ? 0
+      : counter >= link.counter_bytes
+        ? counter - link.counter_bytes
+        : counter)
+  );
+}
+
+export const meterUpdate = (
+  e: Env,
+  l: Link,
+  counter: number,
+  detached = false,
+) =>
+  query(
+    e,
+    "UPDATE subscription_links SET metered_bytes=?,counter_bytes=? WHERE id=?",
+    metered(l, counter),
+    detached ? 0 : counter,
+    l.id,
+  );
+
+export function byteShare(bytes: number, count: number, index: number) {
+  return Math.floor(bytes / count) + Number(index < bytes % count);
+}
+
+interface Reading {
+  link: Link;
+  counter: number;
+  used: number;
+  current?: {
+    limit: number;
+    enabled: boolean;
+    fixed: boolean;
+    apply: (bytes: number, enabled: boolean) => Promise<void>;
+  };
+}
+
+async function read(e: Env, l: Link): Promise<Reading> {
+  const id = l.external_client_id;
+  if (!id || l.status === "deleted")
+    return { link: l, counter: 0, used: l.metered_bytes };
+  const p = await provider(e, l.panel_id, true);
+  let counter: number, current: Reading["current"];
+  if (p.kind === "3x-ui") {
+    const [c, t] = await Promise.all([p.getClient(id), p.getClientTraffic(id)]);
+    check(c.subId === l.sub_id, "conflict", 409);
+    counter = t.up + t.down;
+    current = {
+      limit: c.totalGB,
+      enabled: c.enable,
+      fixed: !(
+        c.reset ||
+        c.resetDay ||
+        c.resetWeekday ||
+        (c.trafficReset && c.trafficReset !== "never")
+      ),
+      apply: (bytes, enabled) => p.setQuota(id, bytes, enabled, c),
+    };
+  } else {
+    const c = await p.getClient(id);
+    check(c.name === l.client_name, "conflict", 409);
+    counter = c.used_bytes;
+    current = {
+      limit: Math.round(c.limit_gb * GB),
+      enabled: c.enabled,
+      fixed: c.speed_mbps === 0 && c.reset === "never",
+      apply: (bytes, enabled) => p.setQuota(id, bytes, enabled, c),
+    };
+  }
+  check(Number.isSafeInteger(counter) && counter >= 0, "upstream", 502);
+  return { link: l, counter, used: metered(l, counter), current };
+}
+
+export async function measureQuota(e: Env, targets: Link[]) {
+  const readings = await Promise.all(targets.map((l) => read(e, l)));
+  const writes = readings
+    .filter(
+      (r) =>
+        r.current &&
+        (r.counter !== r.link.counter_bytes || r.used !== r.link.metered_bytes),
+    )
+    .map((r) => meterUpdate(e, r.link, r.counter));
+  if (writes.length) await e.DB.batch(writes);
+  return readings;
+}
+
+function active(l: Link, now: number) {
+  return (
+    l.status === "active" &&
+    (l.expires_at <= 0 || l.expires_at > now) &&
+    (!l.ip_expires_at || l.ip_expires_at > now)
+  );
+}
+
+function allocations(
+  readings: Reading[],
+  cap: number,
+  now: number,
+  activating?: number,
+) {
+  const remaining = Math.max(
+    0,
+    cap - readings.reduce((sum, r) => sum + r.used, 0),
+  );
+  const eligible = readings.filter(
+    ({ link, current }) =>
+      link.id === activating ||
+      (active(link, now) && (current?.enabled || link.quota_paused)),
+  );
+  const allowances = new Map(
+    eligible.map((r, i) => [
+      r.link.id,
+      byteShare(remaining, eligible.length, i),
+    ]),
+  );
+  const changes = readings.flatMap((r) => {
+    const { link, current, counter } = r;
+    if (!current) return [];
+    const allowance = allowances.get(link.id) || 0;
+    const enabled = allowance > 0;
+    const bytes = Math.max(1, counter + allowance);
+    const paused = Number(!enabled && allowances.has(link.id));
+    const adjusting =
+      bytes !== current.limit || enabled !== current.enabled || !current.fixed;
+    const reducing =
+      !enabled ||
+      ((current.limit === 0 || bytes <= current.limit) && current.enabled);
+    if (link.id === activating && (!current.enabled || !reducing)) return [];
+    if (
+      (!allowances.has(link.id) && !current.enabled) ||
+      (!adjusting && paused === link.quota_paused)
+    )
+      return [];
+    return [
+      {
+        reducing,
+        adjusting,
+        async apply(e: Env) {
+          if (paused && paused !== link.quota_paused)
+            await run(
+              e,
+              "UPDATE subscription_links SET quota_paused=1 WHERE id=?",
+              link.id,
+            );
+          if (adjusting) await current.apply(bytes, enabled);
+          if (!paused && link.quota_paused)
+            await run(
+              e,
+              "UPDATE subscription_links SET quota_paused=? WHERE id=?",
+              paused,
+              link.id,
+            );
+        },
+      },
+    ];
+  });
+  return { remaining, allowances, changes };
+}
+
+// The caller holds the subscription lock. Reduce existing ceilings before
+// releasing any of the resulting allowance to a sibling or a new DNS IP.
+export async function reconcileQuota(
+  e: Env,
+  id: string,
+  cap: number,
+  now: number,
+  activating?: number,
+) {
+  let readings = await measureQuota(e, await links(e, id));
+  let plan = allocations(readings, cap, now, activating);
+  async function apply(reducing: boolean) {
+    const out = await Promise.allSettled(
+      plan.changes
+        .filter((c) => c.reducing === reducing)
+        .map((c) => c.apply(e)),
+    );
+    check(
+      out.every((r) => r.status === "fulfilled"),
+      "upstream",
+      502,
+    );
+  }
+  await apply(true);
+  if (
+    plan.changes.some((c) => c.reducing && c.adjusting) &&
+    (activating !== undefined || plan.changes.some((c) => !c.reducing))
+  ) {
+    // A donor may have used more of its old allowance while we lowered its limit.
+    readings = await measureQuota(e, await links(e, id));
+    plan = allocations(readings, cap, now, activating);
+    await apply(true);
+  }
+  await apply(false);
+  if (activating !== undefined) {
+    const amount = plan.allowances.get(activating) || 0;
+    check(amount, "quotaExhausted", 409);
+    return (
+      (readings.find((r) => r.link.id === activating)?.counter ?? 0) + amount
+    );
+  }
+  return plan.remaining;
+}
+
+export async function pollQuotas(e: Env, now: number) {
+  const batch = await rows<{ id: string; quota_bytes: number }>(
+    e,
+    `SELECT id,quota_bytes FROM subscriptions s WHERE s.quota_bytes>0 AND s.status='active'
+     AND s.quota_checked_at<? AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.subscription_id=s.id
+       AND o.kind='renew' AND o.status IN ('processing','failed'))
+     ORDER BY s.quota_checked_at,s.id LIMIT 2`,
+    now - 45000,
+  );
+  for (const s of batch) {
+    if (!(await lockLinks(e, s.id))) continue;
+    try {
+      // Re-read after locking. A renewal may have changed the allowance.
+      const current = await one<{ quota_bytes: number }>(
+        e,
+        "UPDATE subscriptions SET quota_checked_at=? WHERE id=? AND status='active' RETURNING quota_bytes",
+        now,
+        s.id,
+      );
+      if (current?.quota_bytes)
+        await reconcileQuota(e, s.id, current.quota_bytes, now);
+    } catch {
+      // Other bundles can still be processed when a panel is temporarily down.
+    } finally {
+      await unlockLinks(e, s.id);
+    }
+  }
+}

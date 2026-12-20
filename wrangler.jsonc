@@ -20,5 +20,5 @@
   "kv_namespaces": [{ "binding": "CACHE" }],
   // Optional, for admin-requested translations only.
   // "ai": {"binding": "AI"},
-  "triggers": { "crons": ["*/5 * * * *"] },
+  "triggers": { "crons": ["*/5 * * * *", "* * * * *"] },
 }

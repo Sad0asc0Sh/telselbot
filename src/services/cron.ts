@@ -14,6 +14,7 @@ import { provider } from "../providers";
 import { send } from "../telegram/api";
 import { locale } from "../i18n";
 import { refreshStatus } from "./dns";
+import { meterUpdate } from "./quota";
 import { sendBackup } from "./backup";
 import { getOrder, settle } from "../financial";
 import { finalizePaidOrder, notifyOrder } from "../payments/fulfill";
@@ -104,14 +105,19 @@ async function health(e: Env, s: Settings, now: number) {
     );
   }
 }
-type Row = Link & { telegram_id: number; sub_token: string; lang: string };
-const candidates = `SELECT l.*,s.telegram_id,s.sub_token,u.lang FROM subscription_links l JOIN subscriptions s ON s.id=l.subscription_id JOIN users u ON u.telegram_id=s.telegram_id WHERE l.locked_until<? `;
+type Row = Link & {
+  telegram_id: number;
+  sub_token: string;
+  lang: string;
+  quota_bytes: number | null;
+};
+const candidates = `SELECT l.*,s.telegram_id,s.sub_token,s.quota_bytes,u.lang FROM subscription_links l JOIN subscriptions s ON s.id=l.subscription_id JOIN users u ON u.telegram_id=s.telegram_id WHERE l.locked_until<? `;
 async function lifetime(e: Env, s: Settings, now: number) {
   const delay = Number(s.expired_delete_days) * DAY;
   const expired = await rows<Row>(
     e,
     candidates +
-      `AND ((l.status='active' AND l.expires_at>0 AND l.expires_at<=?) OR (l.status='expired' AND l.expires_at<=?)) AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.subscription_id=l.subscription_id AND o.status IN ('review','pending','processing','paid','failed')) ORDER BY l.expires_at LIMIT 2`,
+      `AND ((l.status IN ('active','pending_ip') AND l.expires_at>0 AND l.expires_at<=?) OR (l.status='expired' AND l.expires_at<=?)) AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.subscription_id=l.subscription_id AND o.status IN ('review','pending','processing','paid','failed')) ORDER BY l.expires_at LIMIT 2`,
     now,
     now,
     now - delay,
@@ -119,7 +125,6 @@ async function lifetime(e: Env, s: Settings, now: number) {
   await Promise.allSettled(
     expired.map(async (l) => {
       if (
-        !l.external_client_id ||
         !(await run(
           e,
           "UPDATE subscription_links SET locked_until=? WHERE id=? AND locked_until<? AND expires_at=?",
@@ -131,22 +136,23 @@ async function lifetime(e: Env, s: Settings, now: number) {
       )
         return;
       try {
-        const p = await provider(e, l.panel_id, true);
-        if (p.kind === "dn3-ui") {
-          const client = await p.getClient(l.external_client_id);
-          // The panel, in its own timezone, is authoritative for an inclusive DNS date.
-          if (
-            client.name !== l.client_name ||
-            !client.expires ||
-            !client.blocked ||
-            client.expires >= new Date(now).toISOString().slice(0, 10)
-          )
-            return;
-        }
         const remove = now >= l.expires_at + delay;
-        if (remove) await p.deleteClient(l.external_client_id);
-        else await p.setEnabled(l.external_client_id, false);
+        let meter: D1PreparedStatement | undefined;
+        if (l.external_client_id) {
+          const p = await provider(e, l.panel_id, true);
+          if (p.kind === "dn3-ui") {
+            const dns = await p.getClient(l.external_client_id);
+            if (dns.name !== l.client_name) return;
+            meter = meterUpdate(e, l, dns.used_bytes, remove);
+          } else if (l.quota_bytes !== null) {
+            const vpn = await p.getClientTraffic(l.external_client_id);
+            meter = meterUpdate(e, l, vpn.up + vpn.down, remove);
+          }
+          if (remove) await p.deleteClient(l.external_client_id);
+          else await p.setEnabled(l.external_client_id, false);
+        }
         await e.DB.batch([
+          ...(meter ? [meter] : []),
           query(
             e,
             remove

@@ -8,6 +8,8 @@ export interface Renewal {
 export interface Quota {
   expiresAt: number;
   bytes: number;
+  enabled?: boolean;
+  pooled?: boolean;
 }
 export interface PanelProvider<Input, Client, Created = Client> {
   readonly kind: Kind;

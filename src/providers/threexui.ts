@@ -26,6 +26,10 @@ interface Client {
   totalGB: number;
   expiryTime: number;
   enable: boolean;
+  reset?: number;
+  resetDay?: number;
+  resetWeekday?: number;
+  trafficReset?: string;
 }
 export interface Traffic {
   up: number;
@@ -46,8 +50,15 @@ type Create = {
   firstUse?: boolean;
   subId?: string;
   expiresAt?: number;
+  enabled?: boolean;
 };
 const segment = encodeURIComponent;
+const fixedQuota = {
+  reset: 0,
+  resetDay: 0,
+  resetWeekday: 0,
+  trafficReset: "never",
+};
 export class ThreeXUI
   extends Http
   implements PanelProvider<Create, Client, { client: Client; url: string }>
@@ -90,7 +101,7 @@ export class ThreeXUI
       id,
       password: id,
       email: p.email,
-      enable: true,
+      enable: p.enabled ?? true,
       subId,
       expiryTime,
       totalGB: Math.round(p.gb * GiB),
@@ -187,10 +198,11 @@ export class ThreeXUI
   }
   private async updateClient(
     email: string,
-    change: { enable: boolean; expiryTime?: number; totalGB?: number },
+    change: Partial<Client>,
+    current?: Client & { inboundIds?: number[] },
   ) {
     const { inboundIds: _inboundIds, ...existing } =
-      await this.getClient(email);
+      current ?? (await this.getClient(email));
     // v3 can return a database row. The update API takes the protocol UUID and an address list.
     if (typeof existing.id === "number" && typeof existing.uuid === "string")
       existing.id = existing.uuid;
@@ -209,8 +221,21 @@ export class ThreeXUI
     await this.updateClient(email, {
       expiryTime: q.expiresAt,
       totalGB: q.bytes,
-      enable: true,
+      enable: q.enabled ?? true,
+      ...(q.pooled ? fixedQuota : {}),
     });
+  }
+  async setQuota(
+    email: string,
+    bytes: number,
+    enabled: boolean,
+    current: Client,
+  ) {
+    await this.updateClient(
+      email,
+      { ...fixedQuota, totalGB: bytes, enable: enabled },
+      current,
+    );
   }
   async resetUsage(email: string, inbounds: number[]) {
     try {

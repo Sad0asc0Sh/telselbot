@@ -49,6 +49,10 @@ export interface DnsClient extends ClientInput {
 }
 export const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
 export const dnsEnd = (date: string) => (date ? Date.parse(date) + DAY : 0);
+export const dnsDate = (end: number) => (end ? iso(end - 1) : "");
+// dn3-ui reads the end date in the server's timezone. Leave it as a fallback
+// at or after the exact timestamp, which the Worker enforces separately.
+export const dnsPanelEnd = (end: number) => (end ? end + 14 * 3600000 : 0);
 export function ipAddress(value: string) {
   const ip = value.trim();
   if (
@@ -83,7 +87,11 @@ function validate(d: ClientInput) {
 type DnsCreate = Omit<ClientInput, "reset"> & { reset?: Reset };
 export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   readonly kind = "dn3-ui";
-  constructor(url: string, token: string) {
+  constructor(
+    url: string,
+    token: string,
+    readonly publicEndpoints: PublicDns = {},
+  ) {
     super(url, token, "/api/v1");
   }
   async getSettings() {
@@ -118,8 +126,12 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
     validate(d);
     return this.json<DnsClient>("/clients", "POST", d);
   }
-  async updateClient(id: string, change: Partial<ClientInput>) {
-    const d = { ...(await this.getClient(id)), ...change };
+  async updateClient(
+    id: string,
+    change: Partial<ClientInput>,
+    current?: DnsClient,
+  ) {
+    const d = { ...(current ?? (await this.getClient(id))), ...change };
     if (change.ips !== undefined) d.ips = change.ips.map(ipAddress);
     validate(d);
     return this.json<DnsClient>("/clients/" + encodeURIComponent(id), "PUT", d);
@@ -157,9 +169,22 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   async applyRenewal(id: string, q: Quota) {
     await this.updateClient(id, {
       limit_gb: q.bytes / GB,
-      expires: q.expiresAt ? iso(q.expiresAt - DAY) : "",
-      enabled: true,
+      expires: dnsDate(q.expiresAt),
+      enabled: q.enabled ?? true,
+      ...(q.pooled ? { speed_mbps: 0, reset: "never" } : {}),
     });
+  }
+  async setQuota(
+    id: string,
+    bytes: number,
+    enabled: boolean,
+    current: DnsClient,
+  ) {
+    await this.updateClient(
+      id,
+      { limit_gb: bytes / GB, enabled, speed_mbps: 0, reset: "never" },
+      current,
+    );
   }
   async renew(id: string, r: Renewal) {
     const q = await this.prepareRenewal(id, r);
@@ -178,28 +203,110 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
     check(result.ok, "upstream");
   }
 }
-export function endpoints(s: DnsSettings) {
-  const out = new Map<string, string>(),
-    domain = s.general.domain || s.server_ip;
-  for (const l of s.dns.listeners.filter((l) => l.enabled)) {
-    const host = domain + (l.port ? ":" + l.port : "");
-    if ((l.proto === "udp" || l.proto === "tcp") && s.server_ip) {
-      const key = l.port === 53 ? "DNS IPv4" : "DNS " + l.proto.toUpperCase();
-      out.set(key, s.server_ip + (l.port === 53 ? "" : ":" + l.port));
-    } else if (domain && l.proto === "dot")
-      out.set("DoT", "tls://" + (l.port === 853 ? domain : host));
-    else if (domain && l.proto === "doq") out.set("DoQ", "quic://" + host);
-    else if (domain && l.proto === "doh") {
-      const port = l.port || s.general.port;
-      out.set(
-        "DoH",
-        "https://" +
-          domain +
-          (port === 443 ? "" : ":" + port) +
-          "/" +
-          (l.path || "dns-query").replace(/^\/+/, ""),
-      );
-    }
+const dnsProtocols = {
+  dns: "",
+  dot: "tls:",
+  doh: "https:",
+  doq: "quic:",
+} as const;
+export type PublicDns = Partial<Record<keyof typeof dnsProtocols, string>>;
+function publicHost(host: string) {
+  if (/^\d+(\.\d+){3}$/.test(host)) {
+    const [a, b, c] = host.split(".").map(Number);
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) ||
+      (a === 198 && ([18, 19].includes(b) || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)
+    );
   }
-  return Object.fromEntries(out);
+  if (host.startsWith("["))
+    return /^\[[23][\da-f]{3}:/i.test(host) && !/^\[2001:db8:/i.test(host);
+  return (
+    /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i.test(host) &&
+    !/\.(?:localhost|local|internal|lan|home|test|invalid|example|onion)$/i.test(
+      host,
+    )
+  );
+}
+export function publicDns(input: unknown): PublicDns {
+  check(
+    input && typeof input === "object" && !Array.isArray(input),
+    "badDnsEndpoint",
+  );
+  const result: PublicDns = {};
+  for (const [key, protocol] of Object.entries(dnsProtocols) as [
+    keyof PublicDns,
+    string,
+  ][]) {
+    const raw = (input as Record<string, unknown>)[key];
+    if (raw === undefined || raw === "") continue;
+    check(typeof raw === "string" && raw.length <= 1000, "badDnsEndpoint");
+    const value = raw.trim();
+    if (!value) continue;
+    if (key === "dns" && /^[\da-f:]*:[\da-f:]*:[\da-f:]*$/i.test(value)) {
+      let ip: string;
+      try {
+        ip = ipAddress(value);
+      } catch {
+        throw new Problem("badDnsEndpoint");
+      }
+      check(publicHost("[" + ip + "]"), "badDnsEndpoint");
+      result.dns = ip;
+      continue;
+    }
+    if (key === "dns")
+      check(
+        /^(?:[\da-z.-]+|\[[\da-f:]+\])(?::\d{1,5})?$/i.test(value),
+        "badDnsEndpoint",
+      );
+    let url: URL;
+    try {
+      url = new URL(protocol ? value : "https://" + value);
+    } catch {
+      throw new Problem("badDnsEndpoint");
+    }
+    // Parse TLS/QUIC authorities with the standard host parser as well.
+    let authority: URL;
+    try {
+      authority = new URL("https://" + url.host + "/");
+    } catch {
+      throw new Problem("badDnsEndpoint");
+    }
+    check(
+      !/\s|\\|[?#]/.test(value) &&
+        url.protocol === (protocol || "https:") &&
+        !url.username &&
+        !url.password &&
+        authority.port !== "0" &&
+        publicHost(authority.hostname) &&
+        (key === "doh" || !url.pathname || url.pathname === "/"),
+      "badDnsEndpoint",
+    );
+    result[key] =
+      key === "dns"
+        ? value
+        : key === "doh"
+          ? url.href
+          : protocol + "//" + url.host;
+  }
+  return result;
+}
+export function endpoints(s: DnsSettings, ingress: PublicDns) {
+  const enabled = new Set(
+    s.dns.listeners.filter((l) => l.enabled).map((l) => l.proto),
+  );
+  const out: Record<string, string> = {};
+  if (ingress.dns && (enabled.has("udp") || enabled.has("tcp")))
+    out.DNS = ingress.dns;
+  if (ingress.dot && enabled.has("dot")) out.DoT = ingress.dot;
+  if (ingress.doh && enabled.has("doh")) out.DoH = ingress.doh;
+  if (ingress.doq && enabled.has("doq")) out.DoQ = ingress.doq;
+  return out;
 }

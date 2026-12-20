@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
 import { it, expect } from "vitest";
 import { getPlatformProxy } from "wrangler";
-import { env } from "./env";
+import { env, migrations } from "./env";
 import { required, rows, user, run } from "../src/core";
 import { place, adjust, settle, type Draft } from "../src/financial";
 import { snapshot, restore } from "../src/services/backup";
@@ -19,10 +18,9 @@ it("uses Wrangler D1 for contention, rollback, callback replay and atomic restor
       CACHE: proxy.env.CACHE as KVNamespace,
       BOT_TOKEN: "",
     };
-    const sql = readFileSync("migrations/0001_init.sql", "utf8").replace(
-      /^--.*$/gm,
-      "",
-    );
+    const sql = migrations()
+      .join("\n")
+      .replace(/^--.*$/gm, "");
     await e.DB.batch(
       sql
         .split(";")

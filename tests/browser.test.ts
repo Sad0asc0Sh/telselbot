@@ -7,6 +7,7 @@ import { app } from "../src";
 import { adjust } from "../src/financial";
 import { hex, hmac } from "../src/core";
 import { links } from "../src/payments/fulfill";
+import { required } from "../src/core";
 const browserPath =
   process.env.CHROME_PATH ||
   "C:/Program Files/Google/Chrome/Application/chrome.exe";
@@ -98,9 +99,12 @@ it.skipIf(!existsSync(browserPath))(
       await p.locator("[data-qr]").first().click();
       await p.locator("dialog svg").waitFor();
       await p.locator("dialog button").click();
+      await p.locator("form[data-link] select").selectOption("1");
       await p.locator("form[data-link] button").click();
-      await p.getByText("192.0.2.1").waitFor();
+      await p.getByText("پایان مجوز IP", { exact: false }).waitFor();
       expect(mock.clients).toHaveLength(1);
+      const [dns] = await links(e, serviceId);
+      expect(dns.ip_expires_at - Date.now()).toBeGreaterThan(3500000);
       expect(
         await p
           .locator("html")
@@ -116,6 +120,20 @@ it.skipIf(!existsSync(browserPath))(
       await p.click("[type=submit]");
       await p.locator("aside").waitFor();
       await p.selectOption("#lang", "en");
+      await p.locator("aside").getByText("Panels", { exact: true }).click();
+      await p
+        .getByText("dn3-ui · dn3-ui")
+        .locator("../..")
+        .getByText("Edit", { exact: true })
+        .click();
+      await p.fill('dialog [name="dns_public_dns"]', "9.9.9.10:5353");
+      await p.locator("dialog button[type=submit]").click();
+      await p.locator("dialog").waitFor({ state: "hidden" });
+      const panel = await required<{ dns_endpoints: string }>(
+        e,
+        "SELECT dns_endpoints FROM panels WHERE id=1",
+      );
+      expect(JSON.parse(panel.dns_endpoints).dns).toBe("9.9.9.10:5353");
       await p.locator("aside").getByText("Plans", { exact: true }).click();
       await p.getByText("Add", { exact: true }).click();
       await p.fill("dialog [name=name]", "New bundle");

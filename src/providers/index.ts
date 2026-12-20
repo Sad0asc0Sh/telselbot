@@ -7,7 +7,7 @@ export async function provider(e: Env, id: number, includeDisabled = false) {
   const token = await open(e, p.token, "panel:" + p.base_url);
   return p.kind === "3x-ui"
     ? new ThreeXUI(p.base_url, token, p.sub_base_url)
-    : new Dn3UI(p.base_url, token);
+    : new Dn3UI(p.base_url, token, JSON.parse(p.dns_endpoints));
 }
 export function dnsMeta(e: Env, id: number, p: Dn3UI) {
   return cache(

@@ -26,13 +26,22 @@ import {
 } from "../config/settings-schema";
 import { dict, locale } from "../i18n";
 import { getOrder, type Order } from "../financial";
-import { checkout, receipt, summary, type Intent } from "../payments";
+import {
+  checkout,
+  paymentMethods,
+  receipt,
+  summary,
+  type Intent,
+} from "../payments";
 import { links, notifyOrder, service } from "../payments/fulfill";
 import { adminWrite } from "../services/admin";
 import { restoreTelegram, sendBackup } from "../services/backup";
 import { ticket, messages } from "../services/tickets";
 import { options } from "../providers";
-import { usage } from "../portal";
+import { sharedUsage, usage } from "../portal";
+import { metered } from "../services/quota";
+import { GiB } from "../providers/threexui";
+import { GB } from "../providers/dn3ui";
 import { btn, joined, send, telegram, urlBtn, type Button } from "./api";
 interface Person {
   id: number;
@@ -205,16 +214,20 @@ async function handle(
       result.checkout_url ? [[urlBtn(t.pay, result.checkout_url)]] : [],
     );
   };
-  const methods = (i: Intent) => {
-    const buttons: Button[][] = [];
+  const topupMethods = async () => {
+    if (!on(s, "wallet_enabled")) return [];
+    return (await paymentMethods(e, s)).filter((m) => m !== "wallet");
+  };
+  const methods = async (i: Intent) => {
+    const topup = i.amount !== undefined;
+    const available = topup ? await topupMethods() : await paymentMethods(e, s);
+    if (!available.length)
+      return say(t[topup ? "topupUnavailable" : "paymentUnavailable"]);
     // An old message must never be able to authorize a different basket.
     const checkoutId = i.key.split(":").at(-1);
-    if (i.amount === undefined && on(s, "wallet_enabled"))
-      buttons.push([btn(t.wallet, "pay:wallet:" + checkoutId)]);
-    if (on(s, "card_to_card_enabled") && s.card_number)
-      buttons.push([btn(t.card, "pay:card:" + checkoutId)]);
-    if (on(s, "crypto_payment_enabled"))
-      buttons.push([btn(t.gateway, "pay:gateway:" + checkoutId)]);
+    const buttons = available.map((m) => [
+      btn(t[m], "pay:" + m + ":" + checkoutId),
+    ]);
     if (i.plan || i.subscription)
       buttons.push([
         btn(
@@ -272,12 +285,14 @@ async function handle(
     }
     if (st.action === "discount" && st.intent)
       return methods({ ...st.intent, discount: field(text, 40) });
-    if (st.action === "topup")
+    if (st.action === "topup") {
+      if (!(await topupMethods()).length) return say(t.topupUnavailable);
       return methods({
         amount: integer(digits(text), +s.min_amount_wallet_topup),
         method: "card",
         key,
       });
+    }
     if (st.action === "ticket") {
       check(on(s, "support_ticket_new_enabled"));
       const out = await ticket(e, uid, Number(v), text);
@@ -337,25 +352,32 @@ async function handle(
     );
   }
   if (action === "buy") {
+    check(on(s, "buy_enabled"), "disabled");
     const cats = await rows<Item>(
       e,
-      "SELECT id,name FROM categories WHERE enabled=1 ORDER BY id LIMIT 35",
+      `SELECT c.id,c.name FROM categories c WHERE c.enabled=1 AND EXISTS
+       (SELECT 1 FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0)
+       ORDER BY c.id LIMIT 35`,
     );
     return say(
-      s.buy_text || t.category,
+      cats.length ? s.buy_text || t.category : t.noPlans,
       cats.map((c) => [btn(c.name, "cat:" + c.id)]),
     );
   }
   if (action === "cat" || action === "trial") {
+    check(
+      on(s, action === "trial" ? "test_enabled" : "buy_enabled"),
+      "disabled",
+    );
     const plans = await rows<Plan>(
       e,
       action === "trial"
-        ? "SELECT * FROM plans WHERE enabled=1 AND trial=1 LIMIT 30"
-        : "SELECT * FROM plans WHERE category_id=? AND enabled=1 AND trial=0 LIMIT 30",
+        ? "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE c.enabled=1 AND p.enabled=1 AND p.trial=1 ORDER BY p.id LIMIT 30"
+        : "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE c.enabled=1 AND p.category_id=? AND p.enabled=1 AND p.trial=0 ORDER BY p.id LIMIT 30",
       ...(action === "trial" ? [] : [integer(a)]),
     );
     return say(
-      t.plans,
+      plans.length ? t.plans : t[action === "trial" ? "noTrials" : "noPlans"],
       plans.map((p) => [
         btn(
           p.name +
@@ -367,19 +389,20 @@ async function handle(
     );
   }
   if (action === "try") return pay({ plan: integer(a), method: "trial", key });
-  if (action === "plan") {
+  if (action === "plan" || action === "choose") {
+    check(on(s, "buy_enabled"), "disabled");
     const p = await required<Plan>(
       e,
-      "SELECT * FROM plans WHERE id=?",
+      "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.enabled=1 AND p.trial=0 AND c.enabled=1",
       integer(a),
     );
+    if (action === "choose")
+      return methods({ plan: p.id, method: "wallet", key });
     return say(
       `${p.name} · ${p.price} ${t.toman}\n${p.volume_gb || t.unlimited} GB · ${p.duration_days || t.unlimited} ${t.days}`,
       [[btn(t.pay, "choose:" + p.id)]],
     );
   }
-  if (action === "choose")
-    return methods({ plan: integer(a), method: "wallet", key });
   if (action === "discount" || action === "pay") {
     const st = await current();
     check(st.action === "methods" && st.intent, "timeout");
@@ -395,13 +418,15 @@ async function handle(
   if (action === "wallet")
     return say(
       t.balance + " · " + u.balance.toLocaleString(u.lang) + " " + t.toman,
-      [[btn(t.topup, "topup")]],
+      (await topupMethods()).length ? [[btn(t.topup, "topup")]] : [],
     );
-  if (action === "topup")
+  if (action === "topup") {
+    if (!(await topupMethods()).length) return say(t.topupUnavailable);
     return state(
       { action: "topup" },
       t.amount + "\n" + t.minimum + " " + s.min_amount_wallet_topup,
     );
+  }
   if (action === "services" || action === "inspect") {
     const person = action === "inspect" && admin ? integer(a) : uid;
     const list = await rows<{ id: string; name: string; status: string }>(
@@ -414,10 +439,20 @@ async function handle(
       list.map((x) => [btn(x.name + " · " + t[x.status], "service:" + x.id)]),
     );
   }
-  if (action === "service" || action === "renew") {
+  if (action === "service" || action === "renew" || action === "mode") {
     const sub = await service(e, a);
     check(sub.telegram_id === uid || admin, "auth");
     const manage = admin && sub.telegram_id !== uid;
+    if (action !== "service" && sub.trial) return say(t.trialNoRenew);
+    if (action === "mode") {
+      check(!manage, "auth");
+      return methods({
+        subscription: a,
+        mode: b as Intent["mode"],
+        method: "wallet",
+        key,
+      });
+    }
     if (action === "renew") {
       const p = await required<Plan>(
         e,
@@ -431,34 +466,54 @@ async function handle(
       );
     }
     const ls = await links(e, a);
-    const lines = await Promise.all(
-      ls.map(async (l) => {
-        const v = await usage(e, l).catch(() => null);
-        return (
-          l.kind +
-          " · " +
-          (v
-            ? `${t[v.status]} · ${((v.up + v.down) / (l.kind === "3x-ui" ? 1024 ** 3 : 1e9)).toFixed(2)} / ${v.total ? (v.total / (l.kind === "3x-ui" ? 1024 ** 3 : 1e9)).toFixed(2) : t.unlimited} GB · ${v.expiry > 0 ? new Date(v.expiry - 1).toLocaleDateString(u.lang) : v.expiry < 0 ? t.onHold : t.unlimited}`
-            : t.offline)
-        );
-      }),
+    const values = await Promise.all(
+      ls.map(async (l) => ({
+        l,
+        stats: await usage(e, l).catch(() => undefined),
+      })),
     );
+    const pooled = sub.quota_bytes !== null;
+    const limit = (bytes: number, unit: number) =>
+      bytes ? (bytes / unit).toFixed(2) : t.unlimited;
+    const lines = values.map(({ l, stats: v }) => {
+      if (!v) return l.kind + " · " + t.offline;
+      const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
+      const used =
+        l.kind === "dn3-ui" && !pooled ? metered(l, v.down) : v.up + v.down;
+      const expires =
+        v.expiry > 0
+          ? new Date(v.expiry - 1).toLocaleDateString(u.lang)
+          : v.expiry < 0
+            ? t.onHold
+            : l.kind === "dn3-ui" && l.duration_days
+              ? l.duration_days +
+                " " +
+                (l.duration_days === 1
+                  ? t.dayUnit
+                  : t.days.toLocaleLowerCase(u.lang)) +
+                " · " +
+                t.afterIp
+              : t.unlimited;
+      return `${l.kind} · ${t[v.status]} · ${(used / unit).toFixed(2)}${pooled ? "" : " / " + limit(v.total, unit)} GB · ${expires}`;
+    });
+    if (sub.quota_bytes !== null) {
+      const q = sharedUsage(sub.quota_bytes, values);
+      lines.unshift(
+        `${t.sharedQuota} · ${((q.up + q.down) / GiB).toFixed(2)} / ${limit(q.total, GiB)} GB${q.status === "quotaExhausted" ? "\n" + t.quotaExhausted : ""}`,
+      );
+    }
     const url = base(e) + "/s/" + sub.sub_token;
     return say(lines.join("\n") + "\n" + url, [
-      [urlBtn(t.subscription, url + "?view=page"), btn(t.renew, "renew:" + a)],
+      [
+        urlBtn(t.subscription, url + "?view=page"),
+        ...(sub.trial ? [] : [btn(t.renew, "renew:" + a)]),
+      ],
       ...(ls.some((x) => x.kind === "dn3-ui")
         ? [[urlBtn(t.activate, url + "?view=page")]]
         : []),
       ...(manage ? [[btn(t.delete, "askdel:" + a)]] : []),
     ]);
   }
-  if (action === "mode")
-    return methods({
-      subscription: a,
-      mode: b as Intent["mode"],
-      method: "wallet",
-      key,
-    });
   if (action === "support") {
     const list = await rows<{ id: number }>(
       e,

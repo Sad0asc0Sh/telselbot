@@ -75,6 +75,14 @@ const text: Record<string, [string, string]> = {
   category: ["دسته", "Category"],
   categories: ["دسته‌ها", "Categories"],
   plans: ["طرح‌ها", "Plans"],
+  noPlans: [
+    "فعلاً طرحی برای خرید موجود نیست.",
+    "No plans are available for purchase right now.",
+  ],
+  noTrials: [
+    "فعلاً طرح آزمایشی موجود نیست.",
+    "No trial plans are available right now.",
+  ],
   plan: ["طرح", "Plan"],
   trial: ["تست رایگان", "Free trial"],
   discount: ["کد تخفیف", "Discount code"],
@@ -99,6 +107,48 @@ const text: Record<string, [string, string]> = {
   order: ["سفارش", "Order"],
   transactions: ["گردش حساب", "Transactions"],
   renew: ["تمدید", "Renew"],
+  trialNoRenew: [
+    "طرح آزمایشی قابل تمدید نیست.",
+    "Trial plans cannot be renewed.",
+  ],
+  topupUnavailable: [
+    "شارژ کیف پول فعلاً ممکن نیست. روش پرداختی در دسترس نیست.",
+    "Wallet top-ups are currently unavailable.",
+  ],
+  paymentUnavailable: [
+    "فعلاً روش پرداختی در دسترس نیست.",
+    "No payment methods are available right now.",
+  ],
+  sharedQuota: ["حجم مشترک VPN و DNS", "Shared VPN and DNS quota"],
+  quotaExhausted: [
+    "حجم سرویس تمام شده است.",
+    "The data allowance is exhausted.",
+  ],
+  noDnsEndpoint: [
+    "نشانی عمومی DNS هنوز تنظیم نشده است.",
+    "The public DNS endpoint has not been configured.",
+  ],
+  badDnsEndpoint: [
+    "نشانی عمومی DNS یا قالب آن معتبر نیست.",
+    "Enter a public DNS endpoint in the correct format.",
+  ],
+  publicDns: ["نشانی عمومی تأییدشدهٔ DNS", "Verified public DNS ingress"],
+  publicDnsHint: [
+    "نشانی و پورت قابل استفاده از اینترنت را وارد کنید.",
+    "Enter the address and port reachable by customers.",
+  ],
+  currentIp: ["آی‌پی فعلی شما", "Your current IP"],
+  ipLease: ["مدت مجوز IP", "IP authorization duration"],
+  ipLeaseEnds: ["پایان مجوز IP", "IP authorization ends"],
+  untilPlanEnd: ["تا پایان اعتبار پلن", "Until the plan expires"],
+  badLease: [
+    "مدت مجوز IP نامعتبر است.",
+    "Choose a valid IP authorization duration.",
+  ],
+  afterIp: ["از اولین ثبت IP", "from first IP registration"],
+  dayUnit: ["روز", "day"],
+  hour: ["ساعت", "hour"],
+  hours: ["ساعت", "hours"],
   incremental: ["افزایش زمان و حجم", "Extend and add data"],
   full: ["بسته جدید و صفر کردن مصرف", "Replace quota and reset usage"],
   carry: ["بسته جدید با انتقال باقیمانده", "Reset usage and carry unused data"],

@@ -5,12 +5,14 @@ import { DAY, rows, required, run, user } from "../src/core";
 import { adjust, getOrder } from "../src/financial";
 import { checkout } from "../src/payments";
 import { finalizePaidOrder, links, service } from "../src/payments/fulfill";
-import { activate } from "../src/services/dns";
+import { activate, expireIpLeases } from "../src/services/dns";
+import { pollQuotas } from "../src/services/quota";
 import { fields, saveSettings, settings } from "../src/config/settings-schema";
 import { scheduled } from "../src/services/cron";
 import { processUpdate } from "../src/telegram/bot";
-import { ThreeXUI } from "../src/providers/threexui";
-import { app } from "../src";
+import { GiB, ThreeXUI } from "../src/providers/threexui";
+import { GB } from "../src/providers/dn3ui";
+import worker, { app } from "../src";
 import { restore, sendBackup } from "../src/services/backup";
 afterEach(() => {
   vi.restoreAllMocks();
@@ -47,7 +49,9 @@ it("leaves a contended renewal paid until Cron can fulfill it without a second c
     ),
   ).toEqual({ locked_until: until });
   const updates = () =>
-    calls.filter((c) => c.path.startsWith("/clients/update/"));
+    calls.filter(
+      (c) => c.path.startsWith("/clients/update/") && c.body.enable === false,
+    );
   expect(updates()).toHaveLength(0);
   await run(e, "UPDATE subscription_links SET locked_until=0");
   await scheduled(e, Math.floor(Date.now() / 1200000) * 1200000 + 900000);
@@ -58,7 +62,7 @@ it("leaves a contended renewal paid until Cron can fulfill it without a second c
   });
 });
 it("resumes after a failed reset without adding quota or extending pending DNS twice", async () => {
-  const { e, calls } = await store();
+  const { e, calls, vpn } = await store();
   const o = await checkout(e, 1, { method: "wallet", plan: 1, key: "new" });
   const reset = vi
     .spyOn(ThreeXUI.prototype, "resetUsage")
@@ -70,6 +74,8 @@ it("resumes after a failed reset without adding quota or extending pending DNS t
     mode: "carry",
   });
   expect(renewal.status).toBe("failed");
+  expect(vpn().enable).toBe(false);
+  expect((await service(e, o.id)).quota_bytes).toBe(20 * GiB);
   await run(
     e,
     "UPDATE subscription_links SET locked_until=?",
@@ -82,9 +88,12 @@ it("resumes after a failed reset without adding quota or extending pending DNS t
     "fulfilled",
   );
   expect(reset).toHaveBeenCalledTimes(2);
-  expect(calls.filter((x) => x.path.includes("/clients/update/"))).toHaveLength(
-    1,
-  );
+  expect(
+    calls.filter(
+      (x) => x.path.includes("/clients/update/") && x.body.enable === false,
+    ),
+  ).toHaveLength(1);
+  expect(vpn().enable).toBe(true);
   expect((await links(e, o.id))[0].duration_days).toBe(60);
   expect(await required(e, "SELECT balance FROM users")).toEqual({
     balance: 300,
@@ -269,6 +278,259 @@ it("combines two subscription payloads and removes duplicate URIs", async () => 
   expect(response.headers.get("subscription-userinfo")).toBe(
     "upload=8; download=12; total=40; expire=2000000000",
   );
+});
+it("redistributes one bundle allowance, includes both panels in usage, and stops both at the limit", async () => {
+  const { e, vpn, setTraffic, clients } = await store();
+  await run(e, "UPDATE plans SET volume_gb=1");
+  const order = await checkout(e, 1, {
+    plan: 1,
+    key: "pool",
+    method: "wallet",
+  });
+  expect(vpn().totalGB).toBe(GiB);
+  setTraffic(0, GiB / 4);
+  await activate(e, order.id, 1, "198.51.100.10");
+  expect(vpn().totalGB + Math.round(clients[0].limit_gb * GB)).toBe(GiB);
+  expect(clients[0].speed_mbps).toBe(0);
+  setTraffic(0, vpn().totalGB);
+  clients[0].used_bytes = Math.round(clients[0].limit_gb * GB);
+  await pollQuotas(e, Date.now());
+  expect(vpn().enable).toBe(false);
+  expect(clients[0].enabled).toBe(false);
+  const url = e.PUBLIC_URL + "/s/" + (await service(e, order.id)).sub_token;
+  const raw = await app.fetch(new Request(url), e);
+  expect(raw.headers.get("subscription-userinfo")).toMatch(
+    /^upload=0; download=1073741824; total=1073741824;/,
+  );
+  const html = await (
+    await app.fetch(new Request(url + "?view=page&lang=en"), e)
+  ).text();
+  expect(html).toContain("Shared VPN and DNS quota");
+  expect(html).toContain("Remaining · 0 GB");
+  expect(html.match(/Remaining ·/g)).toHaveLength(1);
+  await expect(activate(e, order.id, 1, "198.51.100.11")).rejects.toMatchObject(
+    { code: "quotaExhausted" },
+  );
+  expect(clients[0].ips).toEqual(["198.51.100.10"]);
+});
+it("does not grant a new DNS share until the existing VPN ceiling has been reduced", async () => {
+  const { e, api, clients } = await store();
+  await run(e, "UPDATE plans SET volume_gb=1");
+  const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "pool" });
+  const upstream = api.getMockImplementation()!;
+  api.mockImplementation(async (url, options) =>
+    url.includes("/clients/update/")
+      ? new Response(null, { status: 503 })
+      : upstream(url, options),
+  );
+  await expect(activate(e, o.id, 1, "198.51.100.10")).rejects.toMatchObject({
+    code: "upstream",
+  });
+  expect(clients).toHaveLength(0);
+  expect((await links(e, o.id))[0].status).toBe("pending_ip");
+});
+it("accounts for traffic consumed while transferring allowance to a new DNS IP", async () => {
+  const { e, api, clients, setTraffic, vpn } = await store();
+  await run(e, "UPDATE plans SET volume_gb=1");
+  const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "pool" });
+  // The first panel read sees zero. More traffic arrives under the old cap
+  // before the first reduction has taken effect.
+  const upstream = api.getMockImplementation()!;
+  api.mockImplementation(async (url, options) => {
+    if (url.includes("/clients/update/")) setTraffic(0, (3 * GiB) / 4);
+    return upstream(url, options);
+  });
+  await activate(e, o.id, 1, "198.51.100.10");
+  expect(vpn().totalGB + Math.round(clients[0].limit_gb * GB)).toBe(GiB);
+  expect(clients[0].limit_gb).toBe(GiB / 8 / GB);
+});
+it.each(["incremental", "full", "carry"] as const)(
+  "renews the shared limit once in %s mode",
+  async (mode) => {
+    const { e, vpn, setTraffic, clients } = await store();
+    await run(e, "UPDATE plans SET volume_gb=1");
+    const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "pool" });
+    await activate(e, o.id, 1, "198.51.100.10");
+    setTraffic(GiB / 8, GiB / 8);
+    clients[0].used_bytes = GiB / 8;
+    const intent = {
+      subscription: o.id,
+      method: "wallet" as const,
+      mode,
+      key: "renew",
+    };
+    expect((await checkout(e, 1, intent)).status).toBe("fulfilled");
+    const bytes =
+      mode === "incremental" ? 2 * GiB : mode === "full" ? GiB : (13 / 8) * GiB;
+    expect((await service(e, o.id)).quota_bytes).toBe(bytes);
+    expect(vpn().totalGB + Math.round(clients[0].limit_gb * GB)).toBe(bytes);
+    await checkout(e, 1, intent);
+    expect((await service(e, o.id)).quota_bytes).toBe(bytes);
+    expect(
+      await required(e, "SELECT balance FROM users WHERE telegram_id=1"),
+    ).toEqual({ balance: 300 });
+  },
+);
+it("limits DNS IP permission independently of plan time and reclaims that IP without restoring spent data", async () => {
+  const { e, clients } = await store(false);
+  const clock = vi.spyOn(Date, "now"),
+    start = Date.parse("2027-01-01T21:00:00Z");
+  clock.mockReturnValue(start);
+  await run(e, "UPDATE plans SET duration_days=1");
+  const o = await checkout(e, 1, { plan: 1, key: "dns", method: "wallet" });
+  const url =
+    e.PUBLIC_URL +
+    "/s/" +
+    (await service(e, o.id)).sub_token +
+    "?view=page&lang=en";
+  const page = await app.fetch(
+    new Request(url, { headers: { "CF-Connecting-IP": "198.51.100.3" } }),
+    e,
+  );
+  const html = await page.text();
+  expect(html).toContain(
+    'Your current IP · <code dir="ltr">198.51.100.3</code>',
+  );
+  expect(html).toContain("1 day · from first IP registration");
+  expect(html).toContain('value="1">1 hour');
+  expect(html).not.toContain('value="168"');
+  const csrf = html.match(/name="csrf" content="([^"]+)"/)![1];
+  const res = await app.fetch(
+    new Request(url.split("?")[0] + "/dns-ip", {
+      method: "POST",
+      headers: {
+        origin: e.PUBLIC_URL,
+        "CF-Connecting-IP": "198.51.100.3",
+        "X-CSRF-Token": csrf,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ link_id: 1, hours: 1 }),
+    }),
+    e,
+  );
+  expect(res.status).toBe(200);
+  let [link] = await links(e, o.id);
+  expect(link.ip_expires_at).toBe(start + 3600000);
+  expect(link.expires_at).toBe(start + DAY);
+  // An inclusive local date cannot end before Jan 1 22:00 UTC, even
+  // with a positive UTC offset that has already crossed midnight.
+  expect(clients[0].expires).toBe("2027-01-02");
+  clients[0].used_bytes = GB;
+  clock.mockReturnValue(link.ip_expires_at + 1);
+  await expireIpLeases(e, Date.now());
+  expect(clients[0].enabled).toBe(false);
+  expect((await links(e, o.id))[0].status).toBe("pending_ip");
+  const other = await checkout(e, 1, {
+    plan: 1,
+    key: "other",
+    method: "wallet",
+  });
+  const [otherLink] = await links(e, other.id);
+  await activate(e, other.id, otherLink.id, "198.51.100.3");
+  await activate(e, o.id, link.id, "198.51.100.4", 1);
+  [link] = await links(e, o.id);
+  expect(link.expires_at).toBe(start + DAY);
+  expect(clients.find((c) => c.name === link.client_name)?.limit_gb).toBe(19);
+  const tasks: Promise<unknown>[] = [];
+  clock.mockReturnValue(link.expires_at + 1);
+  worker.scheduled(
+    { cron: "* * * * *", scheduledTime: Date.now() } as ScheduledController,
+    e,
+    {
+      waitUntil(p: Promise<unknown>) {
+        tasks.push(p);
+      },
+    } as ExecutionContext,
+  );
+  await Promise.all(tasks);
+  expect((await links(e, o.id))[0].status).toBe("expired");
+});
+it("filters trial-only groups and explains empty catalog and disabled top-ups on stale Telegram buttons", async () => {
+  const { e, calls } = await store(false);
+  await saveSettings(e, {
+    test_enabled: true,
+    crypto_payment_enabled: true,
+    gateway_url: "https://gateway.example/pay",
+  });
+  await run(e, "INSERT INTO categories(name) VALUES('Trial only')");
+  await run(
+    e,
+    "INSERT INTO plans(category_id,name,price,duration_days,volume_gb,trial) VALUES(2,'Trial',0,1,1,1)",
+  );
+  const click = async (update_id: number, data: string) => {
+    await processUpdate(e, {
+      update_id,
+      callback_query: {
+        data,
+        id: String(update_id),
+        from: { id: 1 },
+        message: { from: { id: 99 }, chat: { id: 1 } },
+      },
+    });
+    return calls.at(-1)?.body;
+  };
+  const menu = await click(401, "buy");
+  expect(JSON.stringify(menu.reply_markup)).toContain("cat:1");
+  expect(JSON.stringify(menu.reply_markup)).not.toContain("cat:2");
+  expect((await click(402, "cat:2")).text).toContain(
+    "فعلاً طرحی برای خرید موجود نیست",
+  );
+  await run(e, "UPDATE plans SET enabled=0 WHERE id=1");
+  expect((await click(403, "buy")).text).toContain(
+    "فعلاً طرحی برای خرید موجود نیست",
+  );
+  expect(
+    JSON.stringify((await click(404, "wallet")).reply_markup),
+  ).not.toContain("topup");
+  expect((await click(405, "topup")).text).toContain(
+    "شارژ کیف پول فعلاً ممکن نیست",
+  );
+  expect(await rows(e, "SELECT * FROM events WHERE key='fsm:1'")).toHaveLength(
+    0,
+  );
+  await saveSettings(e, { card_number: "configured" });
+  expect(JSON.stringify((await click(406, "wallet")).reply_markup)).toContain(
+    "topup",
+  );
+  expect((await click(407, "topup")).text).toContain("مبلغ");
+});
+it("hides trial renewal and rejects an old renewal destination consistently", async () => {
+  const { e, calls } = await store(false);
+  await saveSettings(e, { test_enabled: true });
+  await run(e, "UPDATE plans SET trial=1, price=0");
+  const o = await checkout(e, 1, { plan: 1, key: "trial", method: "trial" });
+  const click = async (update_id: number, data: string) => {
+    await processUpdate(e, {
+      update_id,
+      callback_query: {
+        data,
+        id: String(update_id),
+        from: { id: 1 },
+        message: { from: { id: 99 }, chat: { id: 1 } },
+      },
+    });
+    return calls.at(-1)?.body;
+  };
+  expect(
+    JSON.stringify((await click(420, "service:" + o.id)).reply_markup),
+  ).not.toContain("renew:");
+  expect((await click(421, "renew:" + o.id)).text).toContain(
+    "طرح آزمایشی قابل تمدید نیست",
+  );
+  expect((await click(422, "mode:" + o.id + ":incremental")).text).toContain(
+    "طرح آزمایشی قابل تمدید نیست",
+  );
+  await expect(
+    checkout(e, 1, { subscription: o.id, key: "renew", method: "wallet" }),
+  ).rejects.toMatchObject({ code: "trialNoRenew", status: 409 });
+  const service_ = await service(e, o.id);
+  const html = await (
+    await app.fetch(
+      new Request(e.PUBLIC_URL + "/s/" + service_.sub_token + "?view=page"),
+      e,
+    )
+  ).text();
+  expect(html).not.toContain("?start=renew_");
 });
 it("streams the DNS archive with the exact multipart length and intact bytes", async () => {
   const { e, api } = await store();

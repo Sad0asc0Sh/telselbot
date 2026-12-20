@@ -463,16 +463,18 @@ async function userServices(id) {
           esc(x.id),
           status(x.status) +
             link("subscription", "/s/" + x.sub_token + "?view=page") +
-            btn("renew", () =>
-              show(
-                "adminRenew",
-                form(
-                  select("mode", "renew", ["incremental", "full", "carry"]),
-                  (d) => write("renew", { ...d, key: key(), id: x.id }),
-                  "renew",
-                ),
-              ),
-            ) +
+            (x.trial
+              ? ""
+              : btn("renew", () =>
+                  show(
+                    "adminRenew",
+                    form(
+                      select("mode", "renew", ["incremental", "full", "carry"]),
+                      (d) => write("renew", { ...d, key: key(), id: x.id }),
+                      "renew",
+                    ),
+                  ),
+                )) +
             btn(
               "delete",
               () => confirm(t.confirm) && write("delete", { id: x.id }),
@@ -488,6 +490,7 @@ async function editor(k, x) {
   let html = input("name", "name", x.name, "text", true) + enabled;
   let panels = [];
   if (k === "panels") {
+    const ingress = JSON.parse(x.dns_endpoints || "{}");
     html +=
       select("kind", "kind", ["3x-ui", "dn3-ui"], x.kind) +
       input("base_url", "baseUrl", x.base_url, "url", true, 'dir="ltr"') +
@@ -499,6 +502,16 @@ async function editor(k, x) {
         false,
         'dir="ltr"',
       ) +
+      '<fieldset id="dnsIngress"><legend>' +
+      label("publicDns") +
+      "</legend><p>" +
+      label("publicDnsHint") +
+      "</p>" +
+      input("dns_public_dns", "DNS", ingress.dns, "text", false, 'dir="ltr"') +
+      input("dns_public_dot", "DoT", ingress.dot, "text", false, 'dir="ltr"') +
+      input("dns_public_doh", "DoH", ingress.doh, "url", false, 'dir="ltr"') +
+      input("dns_public_doq", "DoQ", ingress.doq, "text", false, 'dir="ltr"') +
+      "</fieldset>" +
       input(
         "token",
         "token",
@@ -580,6 +593,13 @@ async function editor(k, x) {
     x.id ? "edit" : "add",
     form(html, async (d, f) => {
       const data = { id: x.id, ...d, enabled: !!d.enabled };
+      if (k === "panels" && d.kind === "dn3-ui")
+        data.dns_endpoints = {
+          dns: d.dns_public_dns,
+          dot: d.dns_public_dot,
+          doh: d.dns_public_doh,
+          doq: d.dns_public_doq,
+        };
       if (k === "discounts")
         data.expires_at = d.expires_at ? Date.parse(d.expires_at) : 0;
       if (k === "plans") {
@@ -611,6 +631,7 @@ async function editor(k, x) {
       const dns = f.elements.kind.value === "dn3-ui";
       f.elements.sub_base_url.required = !dns;
       f.elements.sub_base_url.parentElement.hidden = dns;
+      f.querySelector("#dnsIngress").hidden = !dns;
     };
     f.elements.kind.onchange();
   }
@@ -846,6 +867,7 @@ async function renderMini() {
   }
   const menu = [
     ...(me.buy ? ["buy"] : []),
+    ...(me.plans.some((p) => p.trial) ? ["trial"] : []),
     "services",
     ...(me.methods.includes("wallet") ? ["wallet"] : []),
     "orders",
@@ -861,8 +883,8 @@ async function renderMini() {
 function miniBody() {
   if (section === "buy") {
     const cats = me.categories.map((x) => [x.id, x.name]);
-    if (!cats.length) return empty();
-    const category = filter || cats[0][0];
+    if (!cats.length) return empty("noPlans");
+    const category = cats.some(([id]) => id === filter) ? filter : cats[0][0];
     return (
       card(
         "selectCategory",
@@ -881,17 +903,29 @@ function miniBody() {
       ) +
       grid(
         me.plans
-          .filter((p) => p.category_id === category)
+          .filter((p) => !p.trial && p.category_id === category)
           .map((p) =>
             card(
               p.name,
-              `<p>${p.volume_gb || "∞"} GB · ${p.duration_days || "∞"} ${label("days")}</p><div class="line"><b>${p.trial ? label("free") : money(p.price)}</b>${btn(p.trial ? "trial" : "buy", () => paymentForm({ plan: p.id }, p), "")}</div>`,
+              `<p>${p.volume_gb || "∞"} GB · ${p.duration_days || "∞"} ${label("days")}</p><div class="line"><b>${money(p.price)}</b>${btn("buy", () => paymentForm({ plan: p.id }, p), "")}</div>`,
             ),
           )
-          .join("") || empty(),
+          .join("") || empty("noPlans"),
       )
     );
   }
+  if (section === "trial")
+    return grid(
+      me.plans
+        .filter((p) => p.trial)
+        .map((p) =>
+          card(
+            p.name,
+            `<p>${p.volume_gb || "∞"} GB · ${p.duration_days || "∞"} ${label("days")}</p>${btn("trial", () => paymentForm({ plan: p.id }, p))}`,
+          ),
+        )
+        .join("") || empty("noTrials"),
+    );
   if (section === "services")
     return (
       card(
@@ -930,24 +964,26 @@ function miniBody() {
     );
   if (section === "wallet")
     return (
-      card(
-        "topup",
-        "<p>" +
-          label("topupHint") +
-          "</p>" +
-          form(
-            input(
-              "amount",
-              "amount",
-              me.min,
-              "number",
-              true,
-              'min="' + me.min + '"',
-            ),
-            (d) => paymentForm({ amount: Number(d.amount) }, {}),
+      (me.methods.some((m) => m !== "wallet")
+        ? card(
             "topup",
-          ),
-      ) +
+            "<p>" +
+              label("topupHint") +
+              "</p>" +
+              form(
+                input(
+                  "amount",
+                  "amount",
+                  me.min,
+                  "number",
+                  true,
+                  'min="' + me.min + '"',
+                ),
+                (d) => paymentForm({ amount: Number(d.amount) }, {}),
+                "topup",
+              ),
+          )
+        : card("wallet", empty("topupUnavailable"))) +
       card(
         "transactions",
         me.transactions
@@ -1026,6 +1062,11 @@ function receiptForm(o) {
 }
 function paymentForm(intent, product) {
   const methods = me.methods.filter((m) => !intent.amount || m !== "wallet");
+  if (!methods.length && !product.trial)
+    return show(
+      "pay",
+      empty(intent.amount ? "topupUnavailable" : "paymentUnavailable"),
+    );
   const requestKey = key();
   let html =
     "<strong>" +

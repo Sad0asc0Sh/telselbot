@@ -4,18 +4,27 @@ import {
   one,
   query,
   required,
+  rows,
   run,
   type Env,
   type Link,
+  type Subscription,
 } from "../core";
 import { provider } from "../providers";
 import {
   ipAddress,
   iso,
-  dnsEnd,
+  dnsDate,
+  dnsPanelEnd,
+  GB,
   type DnsClient,
   type Dn3UI,
 } from "../providers/dn3ui";
+import { metered, meterUpdate, reconcileQuota } from "./quota";
+import { lockLinks, unlockLinks } from "./subscriptions";
+export const ipHours = [1, 6, 24, 168];
+const reclaimable = (c: DnsClient) =>
+  !c.enabled || (c.blocked && c.expires && c.expires < iso(Date.now()));
 export const refreshStatus = (e: Env, id: string) =>
   query(
     e,
@@ -30,8 +39,7 @@ async function reclaim(
   c: DnsClient,
   ip: string,
 ) {
-  const expired = c.expires && c.expires < iso(Date.now()) && c.blocked;
-  check(!c.enabled || expired, "ipConflict", 409);
+  check(reclaimable(c), "ipConflict", 409);
   const old = await one<Link>(
     e,
     `UPDATE subscription_links SET locked_until=? WHERE panel_id=? AND external_client_id=? AND client_name=? AND client_ip=? AND locked_until<? RETURNING *`,
@@ -48,24 +56,33 @@ async function reclaim(
     check(
       current.name === old.client_name &&
         current.ips.includes(ip) &&
-        (!current.enabled ||
-          (current.blocked &&
-            current.expires &&
-            current.expires < iso(Date.now()))),
+        reclaimable(current),
       "ipConflict",
       409,
     );
     const other = current.ips.filter((s) => s !== ip);
-    if (other.length) await p.updateClient(String(c.id), { ips: other });
+    if (other.length)
+      await p.updateClient(String(c.id), { ips: other }, current);
     else await p.deleteClient(String(c.id));
+    const now = Date.now();
+    const canRegisterAgain =
+      (old.quota_paused ||
+        (old.ip_expires_at > 0 && old.ip_expires_at <= now)) &&
+      (!old.expires_at || old.expires_at > now);
     await e.DB.batch([
-      query(
-        e,
-        other.length
-          ? "UPDATE subscription_links SET client_ip=NULL WHERE id=?"
-          : "UPDATE subscription_links SET client_ip=NULL,external_client_id=NULL,status='deleted' WHERE id=?",
-        old.id,
-      ),
+      meterUpdate(e, old, current.used_bytes, !other.length),
+      other.length
+        ? query(
+            e,
+            "UPDATE subscription_links SET client_ip=NULL WHERE id=?",
+            old.id,
+          )
+        : query(
+            e,
+            "UPDATE subscription_links SET client_ip=NULL,external_client_id=NULL,status=?,quota_paused=0 WHERE id=?",
+            canRegisterAgain ? "pending_ip" : "deleted",
+            old.id,
+          ),
       refreshStatus(e, old.subscription_id),
     ]);
   } finally {
@@ -76,28 +93,51 @@ async function reclaim(
     );
   }
 }
-export async function activate(e: Env, sub: string, id: number, rawIP: string) {
+export async function activate(
+  e: Env,
+  sub: string,
+  id: number,
+  rawIP: string,
+  hours = 0,
+) {
   const ip = ipAddress(rawIP);
-  const link = await required<Link>(
-    e,
-    `UPDATE subscription_links SET locked_until=? WHERE id=? AND subscription_id=? AND status IN ('pending_ip','active') AND (expires_at=0 OR expires_at>?) AND locked_until<? AND panel_id IN (SELECT id FROM panels WHERE kind='dn3-ui' AND enabled=1) RETURNING *`,
-    Date.now() + 60000,
-    id,
-    sub,
-    Date.now(),
-    Date.now(),
-  );
-  const key = `ip:${link.panel_id}:${ip}`;
-  let locked = false;
+  check(hours === 0 || ipHours.includes(hours), "badLease");
+  // Reject unknown links before claiming the write lock for the entire bundle.
+  const sql = `SELECT l.* FROM subscription_links l JOIN panels p ON p.id=l.panel_id
+    WHERE l.id=? AND l.subscription_id=? AND l.status IN ('pending_ip','active')
+    AND (l.expires_at=0 OR l.expires_at>?) AND p.kind='dn3-ui' AND p.enabled=1`;
+  await required(e, sql, id, sub, Date.now());
+  check(await lockLinks(e, sub), "busy", 409);
+  let lockKey: string | undefined;
   try {
-    locked = !!(await run(
-      e,
-      "INSERT INTO events(key,expires_at) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE events.expires_at<?",
-      key,
-      Date.now() + 60000,
-      Date.now(),
-    ));
-    check(locked, "busy", 409);
+    const now = Date.now();
+    const [link, account] = await Promise.all([
+      required<Link>(e, sql, id, sub, now),
+      required<Subscription>(e, "SELECT * FROM subscriptions WHERE id=?", sub),
+    ]);
+    if (account.quota_bytes)
+      check(
+        !(await one(
+          e,
+          "SELECT id FROM orders WHERE subscription_id=? AND kind='renew' AND status='failed' LIMIT 1",
+          sub,
+        )),
+        "busy",
+        409,
+      );
+    const key = `ip:${link.panel_id}:${ip}`;
+    check(
+      await run(
+        e,
+        "INSERT INTO events(key,expires_at) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at WHERE events.expires_at<?",
+        key,
+        now + 120000,
+        now,
+      ),
+      "busy",
+      409,
+    );
+    lockKey = key;
     const p = await provider(e, link.panel_id);
     check(p.kind === "dn3-ui");
     const groups = JSON.parse(link.group_ids) as number[];
@@ -116,44 +156,122 @@ export async function activate(e: Env, sub: string, id: number, rawIP: string) {
         c.name === link.client_name &&
         (!link.external_client_id || String(c.id) === link.external_client_id),
     );
-    if (link.external_client_id) check(own && own.enabled, "disabled");
+    if (link.external_client_id)
+      check(
+        own &&
+          (own.enabled ||
+            link.quota_paused ||
+            (link.ip_expires_at > 0 && link.ip_expires_at <= now)),
+        "disabled",
+      );
     const conflict = clients.find(
       (c) => c.id !== own?.id && c.ips.includes(ip),
     );
+    if (conflict) check(reclaimable(conflict), "ipConflict", 409);
+    const endsAt =
+      link.expires_at ||
+      (link.duration_days && !link.external_client_id
+        ? now + link.duration_days * DAY
+        : 0);
+    const ipExpiresAt = hours
+      ? Math.min(now + hours * 3600000, endsAt || Infinity)
+      : 0;
+    const limitEnd = ipExpiresAt || endsAt;
+    const quota = account.quota_bytes;
+    const counter = own?.used_bytes ?? 0;
+    const nominalBytes = Math.round(link.volume_gb * GB);
+    const nativeBytes = quota
+      ? await reconcileQuota(e, sub, quota, now, link.id)
+      : quota === 0
+        ? 0
+        : own
+          ? Math.round(own.limit_gb * GB)
+          : nominalBytes
+            ? nominalBytes - (metered(link, counter) - counter)
+            : 0;
+    if (quota === null && !own && nominalBytes)
+      check(nativeBytes > 0, "quotaExhausted", 409);
     if (conflict) await reclaim(e, p, link.panel_id, conflict, ip);
+    const rules = {
+      ips: [ip],
+      enabled: true,
+      limit_gb: nativeBytes / GB,
+      expires: dnsDate(dnsPanelEnd(limitEnd)),
+      speed_mbps: quota ? 0 : link.speed_mbps,
+      reset: quota ? ("never" as const) : link.reset_mode,
+    };
     // A previous POST can have succeeded just before a transport failure. Recover by stable random name.
     const c = own
-      ? await p.updateClient(String(own.id), { ips: [ip] })
+      ? await p.updateClient(String(own.id), rules, own)
       : await p.createClient({
+          ...rules,
           name: link.client_name,
-          enabled: true,
-          ips: [ip],
           all_groups: !groups.length,
           groups,
-          limit_gb: link.volume_gb,
-          speed_mbps: link.speed_mbps,
-          reset: link.reset_mode,
-          expires: link.duration_days
-            ? iso(Date.now() + link.duration_days * DAY)
-            : "",
         });
     check(c.id && c.ips.includes(ip), "upstream");
     await e.DB.batch([
       query(
         e,
-        `UPDATE subscription_links SET external_client_id=?,client_ip=?,status='active',expires_at=?,locked_until=0 WHERE id=?`,
+        `UPDATE subscription_links SET external_client_id=?,client_ip=?,status='active',expires_at=?,ip_expires_at=?,quota_paused=0 WHERE id=?`,
         String(c.id),
         ip,
-        dnsEnd(c.expires),
+        endsAt,
+        ipExpiresAt,
         id,
       ),
+      meterUpdate(e, link, c.used_bytes),
       refreshStatus(e, sub),
     ]);
-    return { ip, status: "active" };
-  } catch (err) {
-    await run(e, "UPDATE subscription_links SET locked_until=0 WHERE id=?", id);
-    throw err;
+    return { ip, status: "active", ip_expires_at: limitEnd };
   } finally {
-    if (locked) await run(e, "DELETE FROM events WHERE key=?", key);
+    if (lockKey) await run(e, "DELETE FROM events WHERE key=?", lockKey);
+    await unlockLinks(e, sub);
   }
+}
+export async function expireIpLeases(e: Env, now: number) {
+  const expired =
+    "((ip_expires_at>0 AND ip_expires_at<=?) OR (expires_at>0 AND expires_at<=?))";
+  const due = await rows<Pick<Link, "id" | "subscription_id">>(
+    e,
+    `SELECT l.id,l.subscription_id FROM subscription_links l JOIN panels p ON p.id=l.panel_id
+     WHERE p.kind='dn3-ui' AND l.status='active' AND ${expired} AND l.locked_until<?
+     ORDER BY l.checked_at,l.id LIMIT 2`,
+    now,
+    now,
+    Date.now(),
+  );
+  await Promise.allSettled(
+    due.map(async ({ id, subscription_id: sub }) => {
+      if (!(await lockLinks(e, sub))) return;
+      try {
+        const l = await one<Link>(
+          e,
+          `UPDATE subscription_links SET checked_at=? WHERE id=? AND status='active' AND ${expired} RETURNING *`,
+          now,
+          id,
+          now,
+          now,
+        );
+        if (!l?.external_client_id) return;
+        const p = await provider(e, l.panel_id, true);
+        check(p.kind === "dn3-ui");
+        const c = await p.getClient(l.external_client_id);
+        check(c.name === l.client_name, "conflict", 409);
+        if (c.enabled) await p.setEnabled(l.external_client_id, false);
+        await e.DB.batch([
+          meterUpdate(e, l, c.used_bytes),
+          query(
+            e,
+            "UPDATE subscription_links SET status=CASE WHEN expires_at>0 AND expires_at<=? THEN 'expired' ELSE 'pending_ip' END WHERE id=?",
+            now,
+            id,
+          ),
+          refreshStatus(e, sub),
+        ]);
+      } finally {
+        await unlockLinks(e, sub);
+      }
+    }),
+  );
 }

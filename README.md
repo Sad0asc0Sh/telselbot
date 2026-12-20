@@ -47,9 +47,15 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 | Panel | Base URL | Additional setup |
 | --- | --- | --- |
 | 3X-UI | `https://panel.example.com:2053/secret` | API bearer token, public subscription base such as `https://sub.example.com/sub` and enabled inbound IDs. Allow server backup/import operations if used. |
-| dn3-ui | `https://dns-admin.example.com/secret` | Turn on API and whitelist mode. Create a token, enable DNS listeners, select groups or explicitly choose all. DoH port 0 inherits the panel port. |
+| dn3-ui | `https://dns-admin.example.com/secret` | Turn on API and whitelist mode. Enable the DNS listeners and select groups. Under **Verified public DNS ingress**, enter the customer-facing addresses you have verified from a client network. For DoH, enter the complete public URL. |
 
 Use a valid public certificate or Cloudflare Tunnel for the management HTTP API. Raw IP base URLs, login redirects, self-signed certificates and interactive access challenges are unsupported. The resolver and VPN endpoints must be reachable by customers separately.
+
+For an existing installation, apply `npx wrangler d1 migrations apply DB --remote` before deploying this version. Set public ingress for each DNS panel in **Admin → Panels**. The portal displays only configured public endpoints for enabled protocols.
+
+Customers can authorize their IP for an offered duration or through the end of the plan. The first IP registration starts a DNS-only plan's validity. A shorter IP authorization leaves the remaining plan time and previously recorded usage available for a later registration.
+
+A capped VPN and DNS bundle uses one quota in D1. The Worker assigns native byte ceilings from that allowance and periodically redistributes unused capacity. The minute trigger handles two bundles per invocation. Transfer counters and cutoff timing depend on each panel and the number of bundles waiting for reconciliation.
 
 For local work copy `.dev.vars.example` to `.dev.vars`, fill test values, then run `npm run migrate` and `npm run dev`. Keep `PUBLIC_URL` an HTTPS origin. Only connect Telegram to a publicly reachable HTTPS deployment. Set `CHROME_PATH` for the browser test if Chrome is outside the default Windows location. Panel and Telegram responses in tests are simulated. For optional translation, enable the commented `AI` binding, deploy and enable AI translation in Settings.
 
@@ -66,6 +72,10 @@ For local work copy `.dev.vars.example` to `.dev.vars`, fill test values, then r
 ۴. در بخش پنل‌ها، دامنهٔ HTTPS با گواهی معتبر یا Cloudflare Tunnel و مسیر مخفی پنل را مطابق جدول بالا ثبت کنید. آی‌پی خام و گواهی خودامضا پذیرفته نمی‌شوند. برای 3X-UI توکن API و پایهٔ لینک عمومی اشتراک را وارد کنید. در dn3-ui گزینه‌های API و Whitelist و شنونده‌های موردنظر را فعال کنید. بعد از آزمایش اتصال، دسته و طرح بسازید و ورودی‌ها یا گروه‌ها را انتخاب کنید. مبلغ‌ها به تومان هستند.
 
 ۵. اطلاعات کارت و در صورت نیاز [درگاه سفارشی](ARCHITECTURE.md#gateway) را تنظیم کنید. مشتری برای VPN و DNS یک لینک دریافت می‌کند. ساخت حساب DNS با اولین ثبت IP در همان صفحه انجام می‌شود. مشتری باید VPN را خاموش کند و از اینترنت دستگاه مقصد استفاده کند.
+
+برای ارتقای نسخهٔ موجود، پیش از استقرار `npx wrangler d1 migrations apply DB --remote` را اجرا کنید. در **مدیریت ← پنل‌ها**، نشانی عمومی هر ورودی DNS را که از شبکهٔ مشتری بررسی کرده‌اید وارد کنید. برای DoH نشانی کامل را بنویسید. صفحهٔ اشتراک فقط ورودی‌های تنظیم‌شده برای پروتکل‌های فعال را نشان می‌دهد.
+
+اعتبار DNS از اولین ثبت IP آغاز می‌شود. مشتری می‌تواند مجوز IP کوتاه‌تری انتخاب کند. بعد از پایان مجوز، زمان و مصرف ثبت‌شدهٔ پلن برای ثبت دوباره محفوظ می‌ماند. بستهٔ ترکیبی یک حجم مشترک دارد و Worker سقف مصرف هر پنل را از همان حجم تعیین می‌کند. زمان اعمال تغییرات به گزارش مصرف پنل‌ها و صف بررسی دوره‌ای بستگی دارد.
 
 ۶. بازیابی، اطلاعات مقصد را جایگزین می‌کند. ابتدا آن را روی محیط آزمایشی با همان کلید امتحان کنید. نسخهٔ D1 رمزگذاری می‌شود. فایل‌های پنل با قالب اصلی ارسال می‌شوند و ممکن است کلید خصوصی داشته باشند. برای آرشیو بزرگ DNS از پشتیبان چندبخشی خود پنل استفاده کنید.
 

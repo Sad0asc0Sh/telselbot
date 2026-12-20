@@ -1,11 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import type { Env } from "../src/core";
+export const migrations = () =>
+  readdirSync("migrations")
+    .filter((name) => name.endsWith(".sql"))
+    .sort()
+    .map((name) => readFileSync("migrations/" + name, "utf8"));
 export function env() {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON;");
-  db.exec(readFileSync("migrations/0001_init.sql", "utf8"));
+  for (const sql of migrations()) db.exec(sql);
   function stmt(sql: string, args: unknown[] = []) {
     const all = () => {
       const results = db.prepare(sql).all(...(args as never[]));

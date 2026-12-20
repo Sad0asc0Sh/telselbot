@@ -10,7 +10,7 @@ import { ticket, messages } from "../src/services/tickets";
 afterEach(() => vi.unstubAllGlobals());
 it("purchases a bundle, defers DNS until activation, then renews once", async () => {
   const e = env();
-  const { calls } = panels();
+  const { calls, vpn } = panels();
   await seed(e);
   await adjust(e, 1, 500, "start");
   const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "buy" });
@@ -29,9 +29,12 @@ it("purchases a bundle, defers DNS until activation, then renews once", async ()
   expect(renewed.status).toBe("fulfilled");
   await finalizePaidOrder(e, renewed.id);
   expect((await links(e, o.id))[0].duration_days).toBe(60);
-  expect(calls.filter((x) => x.path.includes("/clients/update/"))).toHaveLength(
-    1,
-  );
+  expect(
+    calls.filter(
+      (x) => x.path.includes("/clients/update/") && x.body.enable === false,
+    ),
+  ).toHaveLength(1);
+  expect(vpn().enable).toBe(true);
 });
 it("approves only submitted card receipts once and isolates tickets", async () => {
   const e = env();

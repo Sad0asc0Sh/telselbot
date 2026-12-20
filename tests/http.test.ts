@@ -1,11 +1,11 @@
 import { afterEach, it, expect, vi } from "vitest";
 import { env } from "./env";
-import { panels, seed } from "./panels";
+import { panels, seed, dnsIngress } from "./panels";
 import { app } from "../src";
 import { adjust } from "../src/financial";
 import { checkout } from "../src/payments";
 import { service, links } from "../src/payments/fulfill";
-import { hex, hmac, rows, type Env } from "../src/core";
+import { hex, hmac, rows, run, type Env } from "../src/core";
 import { initData } from "../src/auth";
 import { adminWrite } from "../src/services/admin";
 import { saveSettings } from "../src/config/settings-schema";
@@ -38,14 +38,16 @@ it("serves HTML, raw VPN app headers and registers only trusted CF-Connecting-IP
   const html = await page.text();
   expect(html).toContain('dir="rtl"');
   expect(html).toContain("vless://test");
-  expect(html).toContain("https://resolver.example:2053/resolve");
+  expect(html).toContain(dnsIngress.doh);
+  expect(html).not.toContain("127.0.0.1");
+  expect(html).not.toContain(":1153");
   expect(html).not.toContain("apikey");
   expect(html).not.toContain("dns.example/secret");
   const raw = await req(path, {
     headers: { "User-Agent": "v2rayNG", Accept: "text/html" },
   });
-  expect(raw.headers.get("subscription-userinfo")).toBe(
-    "upload=4; download=6; total=20; expire=2000000000",
+  expect(raw.headers.get("subscription-userinfo")).toMatch(
+    /^upload=0; download=0; total=21474836480; expire=\d+$/,
   );
   expect(raw.headers.get("profile-title")).toMatch(/^base64:/);
   expect(raw.headers.has("announce")).toBe(false);
@@ -77,13 +79,22 @@ it("sends the configured announcement as a base64 subscription header", async ()
     "base64:" + btoa("Maintenance"),
   );
 });
-it("returns plain DNS without disabled listeners and provisions nothing before activation", async () => {
+it("returns configured public DNS in plain text and provisions nothing before activation", async () => {
   const { req, path, e, o, mock } = await fixture(false);
   expect((await links(e, o.id))[0].status).toBe("pending_ip");
   const body = await (await req(path.replace("/s/", "/sub/smart/"))).text();
-  expect(body).toContain("DNS IPv4");
+  expect(body).toContain("DNS = " + dnsIngress.dns);
   expect(body).not.toContain("DoT");
   expect(mock.clients).toHaveLength(0);
+});
+it("explains a missing public endpoint and excludes the panel's loopback address", async () => {
+  const { e, req, path } = await fixture(false);
+  await run(e, "UPDATE panels SET dns_endpoints='{}' WHERE id=1");
+  const response = await req(path + "?view=page&lang=en");
+  const body = await response.text();
+  expect(body).toContain("The public DNS endpoint has not been configured.");
+  expect(body).not.toContain("127.0.0.1");
+  expect(body).not.toContain("1153");
 });
 it("rejects missing secrets and deduplicates concurrent Telegram updates in D1", async () => {
   const e = env(),

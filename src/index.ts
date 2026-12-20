@@ -17,8 +17,17 @@ import {
 } from "./core";
 import { settings, on } from "./config/settings-schema";
 import { locale } from "./i18n";
-import { checkout, payment, receipt, summary, type Intent } from "./payments";
+import {
+  checkout,
+  payment,
+  paymentMethods,
+  receipt,
+  summary,
+  type Intent,
+} from "./payments";
 import { notifyOrder } from "./payments/fulfill";
+import { expireIpLeases } from "./services/dns";
+import { pollQuotas } from "./services/quota";
 import { dnsIp, portal } from "./portal";
 import { adminRead, adminWrite } from "./services/admin";
 import {
@@ -217,9 +226,13 @@ app.get("/api/miniapp/me", async (c) => {
     u = c.get("user"),
     s = await settings(e);
   const page = integer(c.req.query("page") || 0, 0, 10000);
-  const [categories, plans, services, orders, tickets, transactions] =
+  const [categories, plans, services, orders, tickets, transactions, methods] =
     await Promise.all([
-      rows(e, "SELECT id,name FROM categories WHERE enabled=1 LIMIT 100"),
+      rows(
+        e,
+        `SELECT c.id,c.name FROM categories c WHERE c.enabled=1 AND EXISTS
+        (SELECT 1 FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0) ORDER BY c.id LIMIT 100`,
+      ),
       rows(
         e,
         "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.enabled=1 AND c.enabled=1 AND (p.trial=0 OR ?=1) LIMIT 150",
@@ -227,7 +240,9 @@ app.get("/api/miniapp/me", async (c) => {
       ),
       rows(
         e,
-        `SELECT s.id,s.status,s.sub_token,p.name,p.price,p.trial FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.telegram_id=? AND s.status!='deleted' ORDER BY s.created_at DESC LIMIT 30 OFFSET ?`,
+        `SELECT s.id,s.status,s.sub_token,p.name,p.price,(p.trial=1 OR o.kind='trial') AS trial FROM subscriptions s
+         JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? AND s.status!='deleted'
+         ORDER BY s.created_at DESC LIMIT 30 OFFSET ?`,
         u.telegram_id,
         page * 30,
       ),
@@ -246,6 +261,7 @@ app.get("/api/miniapp/me", async (c) => {
         "SELECT kind,amount,created_at FROM transactions WHERE telegram_id=? ORDER BY created_at DESC LIMIT 20",
         u.telegram_id,
       ),
+      paymentMethods(e, s),
     ]);
   return c.json({
     user: u,
@@ -255,11 +271,7 @@ app.get("/api/miniapp/me", async (c) => {
     guide: s.buy_text,
     base: base(e),
     min: +s.min_amount_wallet_topup,
-    methods: [
-      ...(on(s, "wallet_enabled") ? ["wallet"] : []),
-      ...(on(s, "card_to_card_enabled") && s.card_number ? ["card"] : []),
-      ...(on(s, "crypto_payment_enabled") ? ["gateway"] : []),
-    ],
+    methods,
     buy: on(s, "buy_enabled"),
     support: on(s, "support_ticket_new_enabled"),
     categories,
@@ -322,6 +334,9 @@ app.post("/api/miniapp/tickets", async (c) => {
 export default {
   fetch: app.fetch,
   scheduled(ctrl: ScheduledController, e: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(scheduled(e, ctrl.scheduledTime));
+    if (ctrl.cron === "* * * * *") {
+      ctx.waitUntil(expireIpLeases(e, ctrl.scheduledTime));
+      ctx.waitUntil(pollQuotas(e, ctrl.scheduledTime));
+    } else ctx.waitUntil(scheduled(e, ctrl.scheduledTime));
   },
 };

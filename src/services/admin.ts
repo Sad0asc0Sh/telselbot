@@ -16,6 +16,7 @@ import {
 } from "../core";
 import { adjust } from "../financial";
 import { options, provider } from "../providers";
+import { publicDns } from "../providers/dn3ui";
 import {
   service,
   links,
@@ -48,9 +49,15 @@ export async function savePanel(e: Env, d: Data) {
       ? old.token
       : null;
   check(token, "setup");
+  const dnsEndpoints =
+    kind === "dn3-ui"
+      ? d.dns_endpoints === undefined
+        ? (old?.dns_endpoints ?? "{}")
+        : JSON.stringify(publicDns(d.dns_endpoints))
+      : "{}";
   const p = await required<{ id: number }>(
     e,
-    `INSERT INTO panels(id,name,kind,base_url,sub_base_url,token,enabled) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,base_url=excluded.base_url,sub_base_url=excluded.sub_base_url,token=excluded.token,enabled=excluded.enabled RETURNING id`,
+    `INSERT INTO panels(id,name,kind,base_url,sub_base_url,token,enabled,dns_endpoints) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,base_url=excluded.base_url,sub_base_url=excluded.sub_base_url,token=excluded.token,enabled=excluded.enabled,dns_endpoints=excluded.dns_endpoints RETURNING id`,
     id,
     name,
     kind,
@@ -58,6 +65,7 @@ export async function savePanel(e: Env, d: Data) {
     sub,
     token,
     enabled(d.enabled ?? true),
+    dnsEndpoints,
   );
   await Promise.all(
     ["options:", "dns:"].map((k) =>
@@ -158,7 +166,7 @@ export async function savePlan(e: Env, d: Data) {
 }
 const lists: Record<string, string> = {
   panels:
-    "SELECT id,name,kind,base_url,sub_base_url,enabled,health,checked_at FROM panels ORDER BY id DESC",
+    "SELECT id,name,kind,base_url,sub_base_url,enabled,health,checked_at,dns_endpoints FROM panels ORDER BY id DESC",
   categories: "SELECT * FROM categories ORDER BY id DESC",
   plans: `SELECT p.*,(SELECT json_group_array(json_object('panel_id',panel_id,'inbound_ids',json(inbound_ids),'group_ids',json(group_ids),'speed_mbps',speed_mbps,'reset_mode',reset_mode)) FROM plan_targets WHERE plan_id=p.id) targets FROM plans p ORDER BY id DESC`,
   users: "SELECT * FROM users ORDER BY telegram_id DESC",
@@ -189,7 +197,7 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0) {
   if (key === "services")
     return rows(
       e,
-      "SELECT s.*,p.name FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.telegram_id=? ORDER BY s.created_at DESC LIMIT 40 OFFSET ?",
+      "SELECT s.*,p.name,(p.trial=1 OR o.kind='trial') AS trial FROM subscriptions s JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? ORDER BY s.created_at DESC LIMIT 40 OFFSET ?",
       integer(id),
       page * 40,
     );
