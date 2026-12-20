@@ -38,9 +38,13 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
-4. Sign in at `/admin` and choose **Set Telegram webhook**. This calls `POST /api/admin/telegram/setup-webhook` using the signed session and CSRF token. Send `/start`. The bot opens the Mini App and the admin Web App with signed Telegram init data. Use `/admin` in chat for quick actions. Make the bot a channel admin before enabling required membership.
+4. Sign in at `/admin` and choose **Set Telegram webhook**. This registers the webhook, commands and menu buttons. Send `/start` in a private chat to refresh both menus. The button next to the message field launches `/admin` for the owner and registered admins, and `/mini` for customers. When the customer Mini App is disabled, customers get the commands menu. Telegram sends signed initialization data to the selected panel. Make the bot a channel admin before enabling required membership.
 5. Add panels using the **Panel setup** table below. Test each connection. Create a category and a plan, select targets, then set prices in whole toman. A DNS purchase waits for the buyer to open the link and register their current IP. Disable a VPN first. Set card details before accepting transfers. Online payment requires a gateway implementing the [signed HTTP contract](ARCHITECTURE.md#gateway).
 6. Under **Backup**, download and test a snapshot against an isolated store using the same key before enabling sales. Restore replaces the selected destination. The store snapshot is encrypted. Panel files may contain private keys and are sent in the panel's original format. Use a private backup chat. For large DNS archives use dn3-ui's multipart Telegram backup.
+
+### Telegram menus
+
+After upgrading, run **Set Telegram webhook** once to set the default for all chats. Each chat also refreshes its own panel button on interaction. Send `/start` to restore the keyboard. Tap the keyboard icon in the message field to reopen it. You can choose a category and plan, check services or contact support inside Telegram. Payment confirmation, copy buttons and links remain on the message. Use `/admin` for quick admin actions.
 
 ## Panel setup
 
@@ -67,7 +71,11 @@ For local work copy `.dev.vars.example` to `.dev.vars`, fill test values, then r
 
 ۲. بلوک دوم، مهاجرت D1، ثبت کلیدها و استقرار را انجام می‌دهد. `BOT_TOKEN` توکن BotFather و `OWNER_ID` شناسهٔ عددی شماست. رمز مدیر حداقل ۱۲ نویسه باشد. از دو دستور تولید کلید، اولی برای `WEBHOOK_SECRET` و دومی برای `ENCRYPTION_KEY` است. کلید دوم را جداگانه نگه دارید. `PUBLIC_URL` باید نشانی نهایی HTTPS بدون مسیر باشد. `BACKUP_CHAT_ID` اختیاری است و در نبود آن فایل‌ها برای مالک ارسال می‌شوند.
 
-۳. ابتدا در گفت‌وگوی خصوصی ربات `/start` بزنید. در `/admin` وارد شوید و **اتصال ربات تلگرام** را انتخاب کنید. دوباره `/start` بزنید. از داخل ربات می‌توانید مینی‌اپ و مدیریت را باز کنید. برای عضویت اجباری، ربات دسترسی مدیریت کانال لازم دارد.
+۳. ابتدا در گفت‌وگوی خصوصی ربات `/start` بزنید. در `/admin` وارد شوید و **اتصال ربات تلگرام** را انتخاب کنید. برای ثبت منوی پیش‌فرض پس از ارتقا هم یک بار همین گزینه را بزنید. دوباره `/start` بزنید تا هر دو منو در گفت‌وگو ظاهر شوند. برای عضویت اجباری، ربات دسترسی مدیریت کانال لازم دارد.
+
+دکمهٔ کنار کادر پیام برای مالک و مدیران ثبت‌شده **پنل مدیریت** و برای مشتری **پنل من** را باز می‌کند. با خاموش کردن مینی‌اپ، منوی فرمان‌ها برای مشتریان جایگزین آن می‌شود. ربات هنگام تعامل بعدی، دکمهٔ هر گفت‌وگو را با نقش و تنظیمات فعلی هماهنگ می‌کند.
+
+برای خرید داخل تلگرام، آیکون صفحه‌کلید کنار کادر پیام را لمس کنید. از **خرید سرویس** به دسته و سپس طرح بروید. از همین صفحه‌کلید می‌توانید سرویس‌ها، کیف پول و پشتیبانی را باز کنید. تأیید پرداخت، کپی و باز کردن لینک با دکمه‌های زیر پیام انجام می‌شود. با `/start` می‌توانید صفحه‌کلید را دوباره نمایش دهید.
 
 ۴. در بخش پنل‌ها، دامنهٔ HTTPS با گواهی معتبر یا Cloudflare Tunnel و مسیر مخفی پنل را مطابق جدول بالا ثبت کنید. آی‌پی خام و گواهی خودامضا پذیرفته نمی‌شوند. برای 3X-UI توکن API و پایهٔ لینک عمومی اشتراک را وارد کنید. در dn3-ui گزینه‌های API و Whitelist و شنونده‌های موردنظر را فعال کنید. بعد از آزمایش اتصال، دسته و طرح بسازید و ورودی‌ها یا گروه‌ها را انتخاب کنید. مبلغ‌ها به تومان هستند.
 

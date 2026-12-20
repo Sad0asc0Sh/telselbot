@@ -916,7 +916,7 @@ function renderPortalPage(opts: {
       isPreview
         ? ""
         : `<div class="lang-container">
-             <button type="button" class="header-icon" id="langBtn">${I.globe}<span class="en-font">${esc(lang.code.toUpperCase())}</span></button>
+             <button type="button" class="header-icon" id="langBtn" aria-haspopup="menu" aria-expanded="false">${I.globe}<span class="en-font">${esc(lang.code.toUpperCase())}</span></button>
              <div class="lang-dropdown" id="langMenu">
                ${lang.languages.map((l) => `<a href="?view=page&amp;lang=${encodeURIComponent(l.code)}" class="${l.code === lang.code ? "active" : ""}">${esc(l.name)}</a>`).join("")}
              </div>
@@ -1098,9 +1098,9 @@ ${
     ? `<section id="screen-dns" class="app-screen">
          <div class="section-title">${esc(t.dnsSetupGuide)}</div>
          <div class="guide-card">
-           <div class="guide-step"><b>۱</b><span>${esc(t.dnsStep1)}</span></div>
-           <div class="guide-step"><b>۲</b><span>${esc(t.dnsStep2)}</span></div>
-           <div class="guide-step"><b>۳</b><span>${esc(t.dnsStep3)}</span></div>
+           <div class="guide-step"><b>${isFa ? "۱" : "1"}</b><span>${esc(t.dnsStep1)}</span></div>
+           <div class="guide-step"><b>${isFa ? "۲" : "2"}</b><span>${esc(t.dnsStep2)}</span></div>
+           <div class="guide-step"><b>${isFa ? "۳" : "3"}</b><span>${esc(t.dnsStep3)}</span></div>
          </div>
          <div class="section-title">${esc(t.dnsEndpointsTitle)}</div>
          ${dnsRecords

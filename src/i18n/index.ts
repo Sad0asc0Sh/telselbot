@@ -232,6 +232,12 @@ const text: Record<string, [string, string]> = {
   download: ["دریافت فایل", "Download"],
   telegram: ["تلگرام", "Telegram"],
   setupWebhook: ["اتصال ربات تلگرام", "Set Telegram webhook"],
+  userPanel: ["پنل من", "My panel"],
+  adminPanel: ["پنل مدیریت", "Admin panel"],
+  keyboardHint: [
+    "⌨️ برای انتخاب مرحله‌به‌مرحله، از دکمه‌های پایین صفحه استفاده کنید.",
+    "⌨️ Use the keyboard below to go through the menu step by step.",
+  ],
   mini: ["داشبورد", "Dashboard"],
   percent: ["درصد", "Percent"],
   uses: ["سقف استفاده", "Maximum uses"],

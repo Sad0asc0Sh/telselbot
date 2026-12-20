@@ -8,6 +8,7 @@ import { adjust, place } from "../src/financial";
 import { hex, hmac } from "../src/core";
 import { links } from "../src/payments/fulfill";
 import { required } from "../src/core";
+import { processUpdate } from "../src/telegram/bot";
 const browserPath =
   process.env.CHROME_PATH ||
   "C:/Program Files/Google/Chrome/Application/chrome.exe";
@@ -74,22 +75,30 @@ it.skipIf(!existsSync(browserPath))(
       });
       const p = await context.newPage();
       p.setDefaultTimeout(3500);
-      const user = JSON.stringify({ id: 1, first_name: "Nika" }),
-        time = Math.floor(Date.now() / 1000);
-      const hash = hex(
-        await hmac(
-          await hmac("WebAppData", e.BOT_TOKEN),
-          "auth_date=" + time + "\nuser=" + user,
-        ),
-      );
-      const auth = new URLSearchParams({
-        hash,
-        user,
-        auth_date: String(time),
-      }).toString();
-      await p.goto(
-        e.PUBLIC_URL + "/mini#tgWebAppData=" + encodeURIComponent(auth),
-      );
+      const openChatMenu = async (id: number) => {
+        await processUpdate(e, {
+          update_id: id,
+          message: { from: { id }, chat: { id }, text: "/start" },
+        });
+        const menu = mock.calls.findLast(
+          (x) => x.path.endsWith("/setChatMenuButton") && x.body.chat_id === id,
+        )!.body.menu_button;
+        const user = JSON.stringify({ id, first_name: "Nika" });
+        const time = Math.floor(Date.now() / 1000);
+        const hash = hex(
+          await hmac(
+            await hmac("WebAppData", e.BOT_TOKEN),
+            "auth_date=" + time + "\nuser=" + user,
+          ),
+        );
+        const auth = new URLSearchParams({
+          hash,
+          user,
+          auth_date: String(time),
+        }).toString();
+        await p.goto(menu.web_app.url + "#tgWebAppData=" + encodeURIComponent(auth));
+      };
+      await openChatMenu(1);
       await p.waitForSelector("#tabbar", { timeout: 3500 }).catch(async (err) => {
         console.error("ERRORS:", errors, "HTML:", await p.locator("#app").innerHTML());
         throw err;
@@ -171,6 +180,27 @@ it.skipIf(!existsSync(browserPath))(
         });
         await p.click("#themeBtn");
       }
+      await p.click("#langBtn");
+      await p.locator("#langMenu a", { hasText: "English" }).waitFor({
+        state: "visible",
+      });
+      await p.locator("#langMenu a", { hasText: "English" }).click();
+      await p.locator('html[lang="en"][dir="ltr"]').waitFor();
+      expect(await p.locator("#langBtn").innerText()).toContain("EN");
+      expect(
+        await p
+          .locator("html")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+      if (process.env.SCREENSHOTS) {
+        await p.waitForTimeout(200);
+        await p.screenshot({
+          path: ".local/portal-desktop-en.png",
+          fullPage: true,
+        });
+      }
+      await openChatMenu(Number(e.OWNER_ID));
+      await p.locator(".kpi-grid").waitFor();
       await p.evaluate(() => sessionStorage.clear());
       await p.goto(e.PUBLIC_URL + "/admin");
       await p.fill("[name=password]", e.ADMIN_PASSWORD);

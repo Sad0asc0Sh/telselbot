@@ -1,5 +1,6 @@
-import { base, check, field, type Env } from "../core";
-import { on, type Settings } from "../config/settings-schema";
+import { base, check, field, getKV, putKV, rows, type Env } from "../core";
+import { on, settings, type Settings } from "../config/settings-schema";
+import { dict } from "../i18n";
 export type ButtonStyle = "primary" | "success" | "danger";
 export interface Button {
   text: string;
@@ -62,6 +63,7 @@ export interface SendOptions {
   parse_mode?: "HTML" | null;
   protect_content?: boolean;
   edit?: number;
+  replyKeyboard?: "menu" | "step";
 }
 function stripButtonExtras(buttons: Button[][]): Button[][] {
   return buttons.map((row) =>
@@ -100,9 +102,19 @@ export async function send(
           ...(pm ? { parse_mode: pm } : {}),
           ...(opts.protect_content && !isEdit ? { protect_content: true } : {}),
           link_preview_options: { is_disabled: true },
-          reply_markup: { inline_keyboard: kb },
+          // A reply keyboard sends visible text. URLs, web apps and
+          // callback data belong only on the inline version.
+          reply_markup: opts.replyKeyboard
+            ? {
+                keyboard: kb.map((row) =>
+                  row.map(({ text, style }) => ({ text, style })),
+                ),
+                resize_keyboard: true,
+                one_time_keyboard: opts.replyKeyboard === "step",
+              }
+            : { inline_keyboard: kb },
         };
-  if (opts.edit && !photo) {
+  if (opts.edit && !photo && !opts.replyKeyboard) {
     try {
       return await telegram(e, "editMessageText", payload(buttons, mode, true));
     } catch {
@@ -128,6 +140,7 @@ export async function send(
     );
   }
 }
+
 export async function sendPhotoUpload(
   e: Env,
   chatId: number | string,
@@ -176,6 +189,28 @@ export async function joined(e: Env, s: Settings, id: number) {
     ["creator", "administrator", "member"].includes(m.status) || !!m.is_member
   );
 }
+
+export async function setMenuButton(
+  e: Env,
+  s: Settings,
+  t: Settings,
+  chat?: { id: number; admin: boolean; force?: boolean },
+) {
+  const menu_button =
+    chat?.admin || on(s, "miniapp_enabled")
+      ? {
+          type: "web_app",
+          text: chat?.admin ? t.adminPanel : t.userPanel,
+          web_app: { url: base(e) + (chat?.admin ? "/admin" : "/mini") },
+        }
+      : { type: "commands" };
+  const key = "menu:" + chat?.id;
+  const value = JSON.stringify(menu_button);
+  if (chat && !chat.force && (await getKV(e, key)) === value) return;
+  await telegram(e, "setChatMenuButton", { chat_id: chat?.id, menu_button });
+  if (chat) await putKV(e, key, value, 86400);
+}
+
 export async function setup(e: Env) {
   check(/^[A-Za-z0-9_-]{16,256}$/.test(field(e.WEBHOOK_SECRET, 256)), "setup");
   await telegram(e, "setWebhook", {
@@ -183,7 +218,15 @@ export async function setup(e: Env) {
     secret_token: e.WEBHOOK_SECRET,
     allowed_updates: ["message", "callback_query"],
   });
-  const me = await telegram<{ username: string }>(e, "getMe", {});
+  const [me, s, admins] = await Promise.all([
+    telegram<{ username: string }>(e, "getMe", {}),
+    settings(e, true),
+    rows<{ telegram_id: number }>(e, "SELECT telegram_id FROM admins"),
+  ]);
+  const t = dict("fa");
+  await setMenuButton(e, s, t);
+  const adminIds = new Set(admins.map((a) => a.telegram_id));
+  if (/^\d+$/.test(e.OWNER_ID)) adminIds.add(Number(e.OWNER_ID));
   const userFa = [
     { command: "start", description: "شروع و منوی اصلی" },
     { command: "buy", description: "خرید سرویس" },
@@ -209,6 +252,10 @@ export async function setup(e: Env) {
   await Promise.allSettled([
     telegram(e, "setMyCommands", { commands: userFa }),
     telegram(e, "setMyCommands", { commands: userEn, language_code: "en" }),
+    // A private menu can only be set after the admin has opened the chat.
+    ...Array.from(adminIds, (id) =>
+      setMenuButton(e, s, t, { id, admin: true, force: true }),
+    ),
     ...(e.OWNER_ID && /^\d+$/.test(e.OWNER_ID)
       ? [
           telegram(e, "setMyCommands", {

@@ -25,7 +25,8 @@ import {
 } from "../payments/fulfill";
 import { checkout, review } from "../payments";
 import { saveSettings, settings, schema } from "../config/settings-schema";
-import { languages, updateLanguage } from "../i18n";
+import { dict, languages, updateLanguage } from "../i18n";
+import { setMenuButton } from "../telegram/api";
 import { ticket, messages, setTicketStatus } from "./tickets";
 import { toJalaliMonthDay, tehranDayStart } from "../utils/jalali";
 import { DAY } from "../core";
@@ -433,9 +434,17 @@ export async function removeService(e: Env, sid: string) {
 }
 export async function adminWrite(e: Env, key: string, d: Data) {
   switch (key) {
-    case "settings":
+    case "settings": {
+      const previous = Object.hasOwn(d, "miniapp_enabled")
+        ? (await settings(e, true)).miniapp_enabled
+        : undefined;
       await saveSettings(e, d);
+      if (previous !== undefined && previous !== String(d.miniapp_enabled))
+        await setMenuButton(e, await settings(e, true), dict("fa")).catch(
+          () => undefined,
+        );
       break;
+    }
     case "languages":
       await updateLanguage(e, field(d.code), d);
       break;

@@ -293,6 +293,8 @@ svg {
 
 /* ===== Header ===== */
 .sub-header {
+  position: relative;
+  z-index: 20;
   margin-bottom: 18px;
   display: flex;
   justify-content: space-between;
@@ -2053,6 +2055,9 @@ output {
   .sub-shell > * {
     position: relative;
     z-index: 1;
+  }
+  .sub-shell > .sub-header {
+    z-index: 20;
   }
 
   /* Hairline dividers shared by header, stats grid, and footer (3x-ui pattern) */

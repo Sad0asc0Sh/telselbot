@@ -45,11 +45,21 @@ document.querySelector("#themeBtn")?.addEventListener("click", () => {
 // Language dropdown
 const langBtn = document.querySelector("#langBtn");
 const langMenu = document.querySelector("#langMenu");
+const setLangMenu = (open) => {
+  if (!langMenu || !langBtn) return;
+  langMenu.classList.toggle("show", open);
+  langBtn.setAttribute("aria-expanded", String(open));
+};
 langBtn?.addEventListener("click", (e) => {
   e.stopPropagation();
-  langMenu?.classList.toggle("show");
+  setLangMenu(!langMenu?.classList.contains("show"));
 });
-document.addEventListener("click", () => langMenu?.classList.remove("show"));
+document.addEventListener("click", (e) => {
+  if (!e.target.closest?.(".lang-container")) setLangMenu(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") setLangMenu(false);
+});
 
 async function makeQrSvg(value, cellSize = 5) {
   const { default: qr } = await import("/qr.js");

@@ -54,10 +54,17 @@ import {
   escHtml,
   joined,
   send,
+  setMenuButton,
   telegram,
   urlBtn,
   type Button,
 } from "./api";
+import {
+  canNavigate,
+  keyboardAction,
+  mainButtons,
+  showKeyboard,
+} from "./keyboard";
 
 interface Person {
   id: number;
@@ -193,7 +200,11 @@ async function handle(
   const isFa = u.lang === "fa";
   const fmtDate = (ms: number, withTime = false) =>
     isFa ? toJalali(ms, withTime) : new Date(ms).toLocaleDateString(u.lang);
-  let data = cb?.data || "";
+  const tapped =
+    text && !text.startsWith("/")
+      ? await keyboardAction(e, uid, text)
+      : undefined;
+  let data = cb?.data || tapped || "";
   if (text.startsWith("/")) {
     const [command, arg] = text.split(" ");
     data =
@@ -226,6 +237,22 @@ async function handle(
             )[command] || "home";
   }
   const [action, a, b] = data.split(":");
+  const start = /^\/start(?:\s|$)/.test(text);
+  const syncMenu = (labels: Settings) =>
+    setMenuButton(e, s, labels, { id: uid, admin, force: start }).catch(
+      () => undefined,
+    );
+  if (action !== "language" || !a) await syncMenu(t);
+  // Leaving a prompt must never turn a button label or the next message
+  // into a receipt, a ticket, or an administrator's broadcast.
+  if (data && !["pay", "discount", "noop"].includes(action))
+    await run(e, "DELETE FROM events WHERE key=?", fsm);
+  const showMainKeyboard = (message: string, onlyIfChanged = false) =>
+    showKeyboard(e, uid, message, mainButtons(s, t, admin).keyboard, {
+      onlyIfChanged,
+    });
+  if (start || (action === "home" && !tapped))
+    await showMainKeyboard(escHtml(t.keyboardHint), !!cb).catch(() => undefined);
   const home = [btn("🏠 " + t.home, "home")];
   const backTo = (target: string, label = t.back) => [
     btn("⬅️ " + label, target),
@@ -233,13 +260,24 @@ async function handle(
   const say = (
     message: string,
     buttons: Button[][] = [],
-    opts: { protect_content?: boolean; fresh?: boolean; nav?: Button[] } = {},
-  ) =>
-    send(
+    opts: {
+      protect_content?: boolean;
+      fresh?: boolean;
+      nav?: Button[];
+      inline?: boolean;
+    } = {},
+  ) => {
+    const nav = opts.nav || home;
+    const rows = [...buttons, nav];
+    if (tapped && !opts.inline && canNavigate(rows)) {
+      if (nav !== home) rows[rows.length - 1] = [...nav, ...home];
+      return showKeyboard(e, uid, message, rows, { step: true });
+    }
+    return send(
       e,
       uid,
       message,
-      [...buttons, opts.nav || home],
+      rows,
       undefined,
       {
         parse_mode: "HTML",
@@ -247,6 +285,7 @@ async function handle(
         edit: opts.fresh ? undefined : editId,
       },
     );
+  };
   const state = async (
     st: State,
     prompt: string,
@@ -264,7 +303,7 @@ async function handle(
         JSON.stringify(st),
       ),
     ]);
-    return say(prompt, buttons, opts);
+    return say(prompt, buttons, { ...opts, inline: true });
   };
   const web = (url: string, label: string): Button => ({
     text: label,
@@ -404,12 +443,13 @@ async function handle(
     });
   };
   const current = async () => {
-    const row = await required<{ count: number; payload: string }>(
+    const row = await one<{ count: number; payload: string }>(
       e,
       "SELECT count,payload FROM events WHERE key=? AND expires_at>?",
       fsm,
       Date.now(),
     );
+    if (!row) return null;
     const st =
       (await getKV<State>(e, fsm + ":telegram:" + row.count)) ??
       (JSON.parse(row.payload) as State);
@@ -427,8 +467,9 @@ async function handle(
   };
 
   if (!data) {
-    const st = await current(),
-      v = st.value || "";
+    const st = await current();
+    if (!st) return showMainKeyboard(escHtml(t.keyboardHint));
+    const v = st.value || "";
     if (st.action === "receipt") {
       const fileId = m?.photo?.at(-1)?.file_id || m?.document?.file_id;
       check(text || fileId);
@@ -481,39 +522,16 @@ async function handle(
   if (action === "noop") return;
 
   if (action === "home") {
-    await run(e, "DELETE FROM events WHERE key=?", fsm);
-    const twoCol = s.main_menu_columns !== "1";
-    const buttons: Button[][] = [];
-    if (on(s, "miniapp_enabled"))
-      buttons.push([web("/mini", "✨ " + t.mini)]);
-    if (on(s, "buy_enabled"))
-      buttons.push([btn("🛒 " + (s.btn_buy || t.buy), "buy", "primary")]);
-    if (twoCol) {
-      const pair: Button[] = [];
-      if (on(s, "test_enabled"))
-        pair.push(btn("🧪 " + t.trial, "trial", "success"));
-      pair.push(btn("🧾 " + (s.btn_my_orders || t.accountHub), "acct"));
-      buttons.push(pair);
-      buttons.push([
-        btn("📞 " + t.support, "support"),
-        btn("🌐 " + t.language, "language"),
-      ]);
-    } else {
-      if (on(s, "test_enabled"))
-        buttons.push([btn("🧪 " + t.trial, "trial", "success")]);
-      buttons.push([btn("🧾 " + (s.btn_my_orders || t.accountHub), "acct")]);
-      if (on(s, "wallet_enabled"))
-        buttons.push([btn("👛 " + (s.btn_wallet || t.wallet), "wallet")]);
-      buttons.push([btn("📞 " + t.support, "support")]);
-      buttons.push([btn("🌐 " + t.language, "language")]);
-    }
-    if (admin) buttons.push([btn("⚙️ " + t.admin, "admin", "danger")]);
     const greeting = [
       `👋 <b>${escHtml(s.store_name)}</b>`,
       DIV,
       escHtml(s.welcome_text || t.welcomeSub || t.welcome),
     ].join("\n");
-    return send(e, uid, greeting, buttons, undefined, {
+    if (tapped) return showMainKeyboard(greeting);
+    const { inline } = mainButtons(s, t, admin);
+    if (on(s, "miniapp_enabled"))
+      inline.unshift([web("/mini", "✨ " + t.mini)]);
+    return send(e, uid, greeting, inline, undefined, {
       parse_mode: "HTML",
       edit: editId,
     });
@@ -542,7 +560,7 @@ async function handle(
     return say(lines.join("\n"), [
       [btn("📦 " + t.services, "services", "primary")],
       ...(on(s, "wallet_enabled")
-        ? [[btn("👛 " + t.wallet, "wallet"), btn("➕ " + t.topup, "topup", "success")]]
+        ? [[btn("👛 " + (s.btn_wallet || t.wallet), "wallet"), btn("➕ " + t.topup, "topup", "success")]]
         : []),
       [btn("📞 " + t.support, "support"), btn("🌐 " + t.language, "language")],
     ]);
@@ -554,13 +572,12 @@ async function handle(
       check(l.languages.some((x) => x.code === a));
       await run(e, "UPDATE users SET lang=? WHERE telegram_id=?", a, uid);
       const next = (await locale(e, a)).t;
-      return send(
+      await syncMenu(next);
+      return showKeyboard(
         e,
         uid,
         `✅ <b>${escHtml(next.saved)}</b>`,
-        [[btn("🏠 " + next.home, "home", "primary")]],
-        undefined,
-        { parse_mode: "HTML", edit: editId },
+        mainButtons(s, next, admin).keyboard,
       );
     }
     const grid: Button[][] = [];
@@ -662,7 +679,7 @@ async function handle(
 
   if (action === "discount" || action === "pay") {
     const st = await current();
-    check(st.action === "methods" && st.intent, "timeout");
+    check(st?.action === "methods" && st.intent, "timeout");
     check(
       st.intent.key === "telegram:" + (action === "pay" ? b : a),
       "timeout",

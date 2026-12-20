@@ -112,7 +112,11 @@ it("rejects missing secrets and deduplicates concurrent Telegram updates in D1",
   expect((await post("")).status).toBe(403);
   await Promise.all([post(e.WEBHOOK_SECRET), post(e.WEBHOOK_SECRET)]);
   await Promise.all(tasks);
-  expect(calls.filter((x) => x.path.endsWith("sendMessage"))).toHaveLength(1);
+  const messages = calls.filter((x) => x.path.endsWith("sendMessage"));
+  expect(messages).toHaveLength(2);
+  expect(messages.filter((x) => x.body.reply_markup.keyboard)).toHaveLength(1);
+  expect(messages.filter((x) => x.body.reply_markup.inline_keyboard)).toHaveLength(1);
+  expect(calls.filter((x) => x.path.endsWith("setChatMenuButton"))).toHaveLength(1);
   expect(await rows(e, "SELECT * FROM users")).toHaveLength(1);
 });
 it("checks signed and fresh Telegram Mini App data", async () => {
@@ -132,7 +136,17 @@ it("checks signed and fresh Telegram Mini App data", async () => {
       auth_date: String(time),
     }).toString();
   };
-  expect((await initData(e, await raw(date))).id).toBe(10);
+  const signed = await raw(date);
+  expect((await initData(e, signed)).id).toBe(10);
+  const { req } = http(e);
+  const headers = { "X-Telegram-Init-Data": signed };
+  const admin = () => req("/api/admin/session", { headers });
+  expect((await req("/api/miniapp/me", { headers })).status).toBe(200);
+  expect((await admin()).status).toBe(403);
+  await run(e, "INSERT INTO admins VALUES(10,'admin')");
+  expect((await admin()).status).toBe(200);
+  await run(e, "DELETE FROM admins WHERE telegram_id=10");
+  expect((await admin()).status).toBe(403);
   await expect(
     initData(e, (await raw(date)).replace("Ali", "Bob")),
   ).rejects.toThrow();

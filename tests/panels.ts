@@ -98,7 +98,10 @@ export function panels() {
         },
       );
     if (url.host === "api.telegram.org")
-      return Response.json({ ok: true, result: {} });
+      return Response.json({
+        ok: true,
+        result: path.endsWith("/getMe") ? { username: "samplebot" } : {},
+      });
     if (url.host === "vpn.example") {
       if (path === "/clients/add") {
         vpn = body.client;
