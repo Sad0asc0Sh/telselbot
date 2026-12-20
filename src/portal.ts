@@ -84,8 +84,9 @@ export async function usage(e: Env, l: Link): Promise<Stats> {
       return {
         up: t.up,
         down: t.down,
-        total: t.total ?? Math.round(l.volume_gb * GiB),
-        expiry: t.expiryTime ?? l.expires_at,
+        // Before first use, 3X-UI can return no traffic record and both limits default to zero.
+        total: t.total || Math.round(l.volume_gb * GiB),
+        expiry: t.expiryTime || l.expires_at,
         status: t.enable === false ? "disabled" : "active",
       };
     }

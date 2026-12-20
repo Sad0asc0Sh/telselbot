@@ -202,6 +202,46 @@ it("reserves one discount use atomically and rolls back the losing order", async
     balance: 450,
   });
 });
+it.each([
+  { gb: 20, days: 30, expiry: "در انتظار اولین اتصال", quota: "20.00" },
+  { gb: 0, days: 0, expiry: "نامحدود", quota: "نامحدود" },
+])(
+  "shows the $gb GB plan in Telegram and the portal before first traffic",
+  async ({ gb, days, expiry, quota }) => {
+    const { e, api, calls } = await store();
+    await run(e, "DELETE FROM plan_targets WHERE panel_id=1");
+    await run(
+      e,
+      "UPDATE plans SET start_on_first_use=1,volume_gb=?,duration_days=?",
+      gb,
+      days,
+    );
+    const o = await checkout(e, 1, { plan: 1, key: "new", method: "wallet" });
+    const upstream = api.getMockImplementation()!;
+    api.mockImplementation(async (url, options) => {
+      if (url.includes("/clients/traffic/"))
+        return Response.json({ success: true, obj: null });
+      if (url.startsWith("https://sub.example/"))
+        return new Response("vless://test@example.org:443#node");
+      return upstream(url, options);
+    });
+    await processUpdate(e, {
+      update_id: 100,
+      callback_query: {
+        id: "100",
+        data: "service:" + o.id,
+        from: { id: 1 },
+        message: { from: { id: 99 }, chat: { id: 1 } },
+      },
+    });
+    expect(calls.at(-1)?.body.text).toContain(`0.00 / ${quota} GB · ${expiry}`);
+    const url = e.PUBLIC_URL + "/s/" + (await service(e, o.id)).sub_token;
+    const page = await app.fetch(new Request(url + "?view=page"), e);
+    const html = await page.text();
+    expect(html).toContain("انقضا · " + expiry);
+    expect(html).toContain("باقی‌مانده · " + (gb ? "۲۰ GB" : "نامحدود"));
+  },
+);
 it("combines two subscription payloads and removes duplicate URIs", async () => {
   const { e } = await store();
   await run(e, "DELETE FROM plan_targets WHERE panel_id=1");
