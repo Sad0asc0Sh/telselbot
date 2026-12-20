@@ -162,6 +162,26 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  const goDns = e.target.closest("[data-go-dns]");
+  if (goDns) {
+    if (window.matchMedia("(min-width: 768px)").matches) {
+      document.body.dataset.deskTab = "dns";
+      document.querySelectorAll(".desk-tab").forEach((t) =>
+        t.classList.toggle("active", t.dataset.deskTab === "dns"),
+      );
+    } else {
+      document.body.dataset.mobScreen = "dns";
+      document.querySelectorAll(".app-screen").forEach((scr) =>
+        scr.classList.toggle("active-screen", scr.id === "screen-dns"),
+      );
+      document.querySelectorAll(".nav-item").forEach((it) =>
+        it.classList.toggle("active", it.dataset.screen === "dns"),
+      );
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+
   const osTab = e.target.closest("[data-os-tab]");
   if (osTab) {
     const os = osTab.dataset.osTab;

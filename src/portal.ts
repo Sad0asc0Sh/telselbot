@@ -122,36 +122,117 @@ function formatBytesSmart(bytes: number, unit: number, langCode: string) {
   return `${Number(kb.toFixed(0)).toLocaleString(langCode)} KB`;
 }
 
-function detectOsGroup(ua: string): "android" | "ios" | "desktop" {
-  if (/iPhone|iPad|iPod/i.test(ua)) return "ios";
+type OsGroup = "android" | "apple" | "windows";
+
+function detectOsGroup(ua: string): OsGroup {
+  if (/iPhone|iPad|iPod|Macintosh/i.test(ua)) return "apple";
   if (/Android/i.test(ua)) return "android";
-  return "desktop";
+  return "windows";
 }
 
 interface ClientApp {
   name: string;
+  mark: string;
   subFa: string;
   subEn: string;
-  scheme: string;
+  scheme?: string;
   encode?: boolean;
-  url: string;
+  url?: string;
+  dlLabelKey?: "googlePlay" | "appStore" | "downloadApp";
+  nativeGuide?: boolean;
 }
 
-const APPS: Record<"android" | "ios" | "desktop", ClientApp[]> = {
+const VPN_APPS: Record<OsGroup, ClientApp[]> = {
   android: [
-    { name: "v2rayNG", subFa: "محبوب‌ترین کلاینت اندروید", subEn: "Most popular Android client", scheme: "v2rayng://install-sub?url=", encode: true, url: "https://github.com/2dust/v2rayNG/releases" },
-    { name: "Hiddify Next", subFa: "تنظیم خودکار و رابط مدرن", subEn: "Modern smart client", scheme: "hiddify://import/", url: "https://play.google.com/store/apps/details?id=app.hiddify.com" },
-    { name: "sing-box", subFa: "هسته قدرتمند و سبک", subEn: "Fast modern core", scheme: "sing-box://import-remote-profile?url=", encode: true, url: "https://play.google.com/store/apps/details?id=io.nekohasekai.sfa" },
+    {
+      name: "ZedSecure",
+      mark: "Z",
+      subFa: "گوگل پلی • چندپروتکله و هوشمند",
+      subEn: "Google Play · Multi-protocol client",
+      url: "https://play.google.com/store/apps/details?id=com.zedsecure.vpn",
+      dlLabelKey: "googlePlay",
+    },
+    {
+      name: "Happ",
+      mark: "H",
+      subFa: "گوگل پلی • سریع و سبک",
+      subEn: "Google Play · Fast Xray client",
+      scheme: "happ://add/",
+      url: "https://play.google.com/store/apps/details?id=su.happ.proxyutility",
+      dlLabelKey: "googlePlay",
+    },
+    {
+      name: "Hiddify",
+      mark: "Hi",
+      subFa: "گوگل پلی • متن‌باز و مدرن",
+      subEn: "Google Play · Open-source client",
+      scheme: "hiddify://import/",
+      url: "https://play.google.com/store/apps/details?id=app.hiddify.com",
+      dlLabelKey: "googlePlay",
+    },
   ],
-  ios: [
-    { name: "Streisand", subFa: "ساده و پرسرعت برای آیفون", subEn: "Simple and fast on iOS", scheme: "streisand://import/", url: "https://apps.apple.com/app/streisand/id6450534064" },
-    { name: "V2Box", subFa: "پشتیبانی کامل پروتکل‌های جدید", subEn: "Full protocol support", scheme: "v2box://install-sub?url=", encode: true, url: "https://apps.apple.com/app/v2box-v2ray-client/id6446814690" },
-    { name: "Hiddify Next", subFa: "متن‌باز و هوشمند", subEn: "Open-source cross-platform", scheme: "hiddify://import/", url: "https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532" },
+  apple: [
+    {
+      name: "Happ",
+      mark: "H",
+      subFa: "اپ‌استور • آیفون، آیپد و مک",
+      subEn: "App Store · iPhone, iPad & Mac",
+      scheme: "happ://add/",
+      url: "https://apps.apple.com/app/happ-proxy-utility/id6504287215",
+      dlLabelKey: "appStore",
+    },
+    {
+      name: "Hiddify",
+      mark: "Hi",
+      subFa: "اپ‌استور • آیفون، آیپد و مک",
+      subEn: "App Store · iPhone, iPad & Mac",
+      scheme: "hiddify://import/",
+      url: "https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532",
+      dlLabelKey: "appStore",
+    },
   ],
-  desktop: [
-    { name: "v2rayN (Windows)", subFa: "حرفه‌ای و پرطرفدار ویندوز", subEn: "Popular Windows client", scheme: "v2rayng://install-sub?url=", encode: true, url: "https://github.com/2dust/v2rayN/releases" },
-    { name: "Hiddify (Win / Mac)", subFa: "ساده با پشتیبانی کامل", subEn: "Easy setup for Win/Mac/Linux", scheme: "hiddify://import/", url: "https://github.com/hiddify/hiddify-app/releases" },
-    { name: "sing-box (Desktop)", subFa: "پایدار و به‌روز", subEn: "Stable desktop core", scheme: "sing-box://import-remote-profile?url=", encode: true, url: "https://sing-box.sagernet.org/" },
+  windows: [
+    {
+      name: "Happ",
+      mark: "H",
+      subFa: "نسخهٔ رسمی دسکتاپ ویندوز",
+      subEn: "Official Windows desktop release",
+      scheme: "happ://add/",
+      url: "https://github.com/Happ-proxy/happ-desktop/releases/latest",
+      dlLabelKey: "downloadApp",
+    },
+  ],
+};
+
+const DNS_APPS: Record<OsGroup, ClientApp[]> = {
+  android: [
+    {
+      name: "DNS Changer",
+      mark: "DC",
+      subFa: "گوگل پلی • تنظیم سریع DNS روی اندروید",
+      subEn: "Google Play · Quick Android DNS switcher",
+      url: "https://play.google.com/store/apps/details?id=com.burakgon.dnschanger",
+      dlLabelKey: "googlePlay",
+    },
+  ],
+  apple: [
+    {
+      name: "iOS / macOS DNS",
+      mark: "NS",
+      subFa: "تنظیم بومی در Wi-Fi / Network بدون نیاز به برنامه اضافی",
+      subEn: "Built-in Wi-Fi / Network DNS setup without extra apps",
+      nativeGuide: true,
+    },
+  ],
+  windows: [
+    {
+      name: "DNS Jumper",
+      mark: "DJ",
+      subFa: "ابزار سبک و محبوب تغییر سریع DNS در ویندوز",
+      subEn: "Lightweight Windows DNS switcher (Sordum)",
+      url: "https://www.sordum.org/7952/dns-jumper-v2-3/",
+      dlLabelKey: "downloadApp",
+    },
   ],
 };
 
@@ -178,6 +259,10 @@ const I = {
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>',
   avatar: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-4.4 0-8 2-8 4.5V20h16v-1.5c0-2.5-3.6-4.5-8-4.5Z"/></svg>',
   zap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8z"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3 4 6.2v5.4c0 5 3.4 8.8 8 10.4 4.6-1.6 8-5.4 8-10.4V6.2z"/></svg>',
+  android: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 10h12v7a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2zM7 10a5 5 0 0 1 10 0M8 4l1.5 2M16 4l-1.5 2"/></svg>',
+  apple: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.5 12.6c0-2.1 1.7-3.2 1.8-3.3-1-1.5-2.6-1.7-3.1-1.7-1.3-.1-2.6.8-3.3.8-.7 0-1.8-.8-2.9-.8-1.5 0-2.9.9-3.6 2.2-1.6 2.7-.4 6.8 1.1 9 .7 1.1 1.6 2.3 2.8 2.2 1.1 0 1.6-.7 2.9-.7 1.3 0 1.7.7 2.9.7 1.2 0 2-1.1 2.7-2.2.9-1.2 1.2-2.4 1.2-2.5 0 0-2.5-1-2.5-3.7ZM14.3 5.9c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.6 1.4-.6.7-1.1 1.8-.9 2.8 1 .1 2-.5 2.6-1.3Z"/></svg>',
+  windows: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5 10.5 4.4v7.1H3V5.5Zm8.5-1.2L21 3v8.5h-9.5V4.3ZM3 12.5h7.5v7.1L3 18.5v-6Zm8.5 0H21V21l-9.5-1.3v-7.2Z"/></svg>',
 };
 
 type Stats = {
@@ -706,30 +791,76 @@ function renderPortalPage(opts: {
   );
 
   const deepLink = (a: ClientApp) =>
-    a.scheme + (a.encode ? encodeURIComponent(url) : url);
+    a.scheme ? a.scheme + (a.encode ? encodeURIComponent(url) : url) : "";
+  const primaryDnsValue = (() => {
+    const addrs = dnsRecords[0]?.addresses;
+    if (!addrs) return "";
+    return addrs.dns || Object.values(addrs)[0] || "";
+  })();
 
-  const appsPanels = (["android", "ios", "desktop"] as const)
-    .map(
-      (os) => `<div class="apps-grid-panel" data-os-panel="${os}"${os === activeOs ? "" : " hidden"}>
-        ${APPS[os]
-          .map(
-            (a) => `<div class="client-card-item">
-              <div class="client-info-side">
-                <div class="client-icon-box">${I.dl}</div>
-                <div style="min-width:0">
-                  <div class="client-title-text">${esc(a.name)}</div>
-                  <div class="client-subtitle-text">${esc(isFa ? a.subFa : a.subEn)}</div>
-                </div>
-              </div>
-              <div class="client-actions">
-                ${hasVpn ? `<a class="client-btn primary" href="${esc(deepLink(a))}">${esc(t.directAdd)}</a>` : ""}
-                <a class="client-btn" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(t.downloadApp)}</a>
-              </div>
-            </div>`,
-          )
-          .join("")}
-      </div>`,
-    )
+  const countLabel = (n: number) =>
+    `${n.toLocaleString(lang.code)} ${esc(n === 1 ? t.appsCountUnit : t.appsCountUnitPlural)}`;
+
+  const renderAppCard = (
+    a: ClientApp,
+    kind: "vpn" | "dns",
+    idx: number,
+    total: number,
+  ) => {
+    const fullSpan = total === 1 || (total === 3 && idx === 0);
+    const dlText = a.dlLabelKey ? t[a.dlLabelKey] : t.downloadApp;
+    const primaryBtn =
+      kind === "vpn" && hasVpn
+        ? a.scheme
+          ? `<a class="client-btn primary" href="${esc(deepLink(a))}">${esc(t.directAdd)}</a>`
+          : `<button type="button" class="client-btn primary" data-copy-val="${esc(url)}">${I.copy}<span>${esc(t.copySubShort)}</span></button>`
+        : kind === "dns" && primaryDnsValue
+          ? `<button type="button" class="client-btn dns-primary" data-copy-val="${esc(primaryDnsValue)}">${I.copy}<span>${esc(t.copyDnsBtn)}</span></button>`
+          : "";
+    const secondaryBtn = a.nativeGuide
+      ? hasDns
+        ? `<button type="button" class="client-btn dns-soft" data-go-dns>${esc(t.viewGuide)}</button>`
+        : ""
+      : a.url
+        ? `<a class="client-btn${kind === "dns" ? " dns-soft" : ""}" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(dlText)}</a>`
+        : "";
+    return `<div class="client-card-item${kind === "dns" ? " dns-app-card" : ""}${fullSpan ? " span-wide" : ""}">
+      <div class="client-info-side">
+        <div class="client-icon-box${kind === "dns" ? " dns-mark" : ""} en-font">${esc(a.mark)}</div>
+        <div class="client-meta">
+          <div class="client-title-text">${esc(a.name)}</div>
+          <div class="client-subtitle-text">${esc(isFa ? a.subFa : a.subEn)}</div>
+        </div>
+      </div>
+      <div class="client-actions">${primaryBtn}${secondaryBtn}</div>
+    </div>`;
+  };
+
+  const renderAppSection = (
+    kind: "vpn" | "dns",
+    list: ClientApp[],
+  ) => `<div class="apps-cat-block">
+    <div class="apps-cat-head">
+      <div class="apps-cat-title${kind === "dns" ? " is-dns" : ""}">
+        ${kind === "dns" ? I.dns : I.shield}
+        <span>${esc(kind === "dns" ? t.dnsAppsTitle : t.vpnAppsTitle)}</span>
+      </div>
+      <span class="apps-cat-pill${kind === "dns" ? " is-dns" : ""}">${list.some((a) => a.nativeGuide) ? esc(t.nativeGuideTag) : countLabel(list.length)}</span>
+    </div>
+    <div class="apps-grid-panel">
+      ${list.map((a, idx) => renderAppCard(a, kind, idx, list.length)).join("")}
+    </div>
+  </div>`;
+
+  const appsPanels = (["android", "apple", "windows"] as const)
+    .map((os) => {
+      const dnsFirst = !hasVpn && hasDns;
+      const vpnBlock = renderAppSection("vpn", VPN_APPS[os]);
+      const dnsBlock = renderAppSection("dns", DNS_APPS[os]);
+      return `<div class="apps-os-panel" data-os-panel="${os}"${os === activeOs ? "" : " hidden"}>
+        ${dnsFirst ? dnsBlock + vpnBlock : vpnBlock + dnsBlock}
+      </div>`;
+    })
     .join("");
 
   const defaultDeskTab = hasVpn ? "links" : hasDns ? "dns" : "apps";
@@ -991,11 +1122,13 @@ ${
 }
 
 <section id="screen-download" class="app-screen">
-  <div class="section-title">${esc(t.appsTab)}</div>
-  <div class="download-os-tabs">
-    <button type="button" class="os-tab-btn${activeOs === "android" ? " active-tab" : ""}" data-os-tab="android">${esc(t.androidTab)}</button>
-    <button type="button" class="os-tab-btn${activeOs === "ios" ? " active-tab" : ""}" data-os-tab="ios">${esc(t.iosTab)}</button>
-    <button type="button" class="os-tab-btn${activeOs === "desktop" ? " active-tab" : ""}" data-os-tab="desktop">${esc(t.desktopTab)}</button>
+  <div class="apps-toolbar">
+    <div class="section-title" style="margin:0">${esc(t.appsTab)}</div>
+    <div class="download-os-tabs">
+      <button type="button" class="os-tab-btn${activeOs === "android" ? " active-tab" : ""}" data-os-tab="android">${I.android}<span>${esc(t.androidTab)}</span></button>
+      <button type="button" class="os-tab-btn${activeOs === "apple" ? " active-tab" : ""}" data-os-tab="apple">${I.apple}<span>${esc(t.iosTab)}</span></button>
+      <button type="button" class="os-tab-btn${activeOs === "windows" ? " active-tab" : ""}" data-os-tab="windows">${I.windows}<span>${esc(t.desktopTab)}</span></button>
+    </div>
   </div>
   ${appsPanels}
 </section>

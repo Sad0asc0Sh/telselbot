@@ -145,6 +145,23 @@ it.skipIf(!existsSync(browserPath))(
       ).toBe(true);
       if (process.env.SCREENSHOTS) {
         await p.screenshot({ path: ".local/portal-desktop.png", fullPage: true });
+        await p.click('.desk-tab[data-desk-tab="apps"]');
+        await p.click('[data-os-tab="android"]');
+        await p.waitForTimeout(200);
+        await p.locator("#screen-download").screenshot({
+          path: ".local/portal-apps-android.png",
+        });
+        await p.click('[data-os-tab="apple"]');
+        await p.waitForTimeout(150);
+        await p.locator("#screen-download").screenshot({
+          path: ".local/portal-apps-apple.png",
+        });
+        await p.click('[data-os-tab="windows"]');
+        await p.waitForTimeout(150);
+        await p.locator("#screen-download").screenshot({
+          path: ".local/portal-apps-windows.png",
+        });
+        await p.click('.desk-tab[data-desk-tab="links"]');
         await p.click("#themeBtn");
         await p.waitForTimeout(250);
         await p.screenshot({

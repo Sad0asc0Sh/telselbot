@@ -1402,6 +1402,11 @@ html[data-theme="light"] .proto-part-3 {
 }
 
 /* ===== Download Apps Screen ===== */
+.apps-toolbar {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
 .download-os-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1409,7 +1414,6 @@ html[data-theme="light"] .proto-part-3 {
   background: var(--surface);
   padding: 5px;
   border-radius: 14px;
-  margin-bottom: 14px;
   border: 1px solid var(--border);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -1427,53 +1431,144 @@ html[data-theme="light"] .proto-part-3 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
+  white-space: nowrap;
   transition: all 0.2s;
+}
+.os-tab-btn svg {
+  width: 15px;
+  height: 15px;
 }
 .os-tab-btn.active-tab {
   background: var(--grad-brand);
   color: #fff;
   box-shadow: 0 6px 14px -6px rgba(37, 99, 235, 0.72);
 }
-.apps-grid-panel {
+.apps-os-panel {
+  display: grid;
+  gap: 16px;
+}
+.apps-cat-block {
   display: grid;
   gap: 9px;
+}
+.apps-cat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+.apps-cat-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--text);
+}
+.apps-cat-title svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+.apps-cat-title.is-dns svg {
+  color: var(--accent-3);
+}
+html[data-theme="light"] .apps-cat-title.is-dns svg {
+  color: #6d28d9;
+}
+.apps-cat-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(var(--accent-rgb), 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.26);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.apps-cat-pill.is-dns {
+  background: rgba(var(--accent-3-rgb), 0.13);
+  border-color: rgba(var(--accent-3-rgb), 0.28);
+  color: #c4b5fd;
+}
+html[data-theme="light"] .apps-cat-pill.is-dns {
+  color: #6d28d9;
+}
+.apps-grid-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
 }
 .client-card-item {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 15px;
   padding: 13px;
+  margin: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   box-shadow: var(--box-shadow-light);
   transition: border-color 0.16s, background 0.16s;
 }
+.client-card-item.dns-app-card {
+  border-color: rgba(var(--accent-3-rgb), 0.24);
+  background: linear-gradient(
+    135deg,
+    rgba(var(--accent-3-rgb), 0.08),
+    rgba(var(--accent-rgb), 0.05)
+  );
+}
 .client-card-item:hover {
   border-color: var(--border-strong);
   background: var(--surface-hover);
+}
+.client-card-item.dns-app-card:hover {
+  border-color: rgba(var(--accent-3-rgb), 0.5);
 }
 .client-info-side {
   display: flex;
   align-items: center;
   gap: 11px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 180px;
+}
+.client-meta {
+  min-width: 0;
 }
 .client-icon-box {
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   background: var(--grad-brand-soft);
   border: 1px solid var(--border-strong);
-  border-radius: 11px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
   color: var(--accent);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   flex-shrink: 0;
+}
+.client-icon-box.dns-mark {
+  background: linear-gradient(
+    135deg,
+    rgba(var(--accent-3-rgb), 0.22),
+    rgba(var(--accent-2-rgb), 0.16)
+  );
+  border-color: rgba(var(--accent-3-rgb), 0.42);
+  color: #ddd6fe;
+}
+html[data-theme="light"] .client-icon-box.dns-mark {
+  color: #5b21b6;
 }
 .client-title-text {
   font-size: 13.5px;
@@ -1483,33 +1578,64 @@ html[data-theme="light"] .proto-part-3 {
   white-space: nowrap;
 }
 .client-subtitle-text {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-muted);
   margin-top: 2px;
+  line-height: 1.45;
 }
 .client-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
+  align-items: center;
 }
 .client-btn {
   background: rgba(var(--accent-rgb), 0.12);
-  border: 1px solid rgba(var(--accent-rgb), 0.25);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
   color: var(--accent);
-  padding: 7px 11px;
+  padding: 7px 12px;
   border-radius: 10px;
   font-size: 11.5px;
   font-weight: 700;
   white-space: nowrap;
-  transition: filter 0.15s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  min-height: 34px;
+  transition: filter 0.15s, border-color 0.16s, background 0.16s;
+}
+.client-btn svg {
+  width: 13px;
+  height: 13px;
 }
 .client-btn.primary {
   background: var(--grad-brand);
   border-color: transparent;
   color: #fff;
 }
+.client-btn.dns-primary {
+  background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
+  border-color: transparent;
+  color: #fff;
+}
+.client-btn.dns-soft {
+  background: rgba(var(--accent-3-rgb), 0.13);
+  border-color: rgba(var(--accent-3-rgb), 0.32);
+  color: #c4b5fd;
+}
+html[data-theme="light"] .client-btn.dns-soft {
+  color: #6d28d9;
+}
+.client-btn.copied {
+  background: #10b981;
+  border-color: #10b981;
+  color: #fff;
+}
 .client-btn:hover {
-  filter: brightness(1.06);
+  filter: brightness(1.07);
 }
 
 /* ===== FAQ & Footer with Embedded Clivpn Logo ===== */
@@ -2104,11 +2230,18 @@ output {
     padding: 0 18px;
   }
 
-  /* 2-column Apps Grid (3x-ui SubPage.css line 424) */
+  /* 2-column Apps Grid (3x-ui SubPage.css line 424) with balanced spanning */
+  .apps-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 18px;
+  }
   .download-os-tabs {
     width: fit-content;
-    min-width: 340px;
-    margin-bottom: 14px;
+    min-width: 360px;
+    margin-bottom: 0;
     box-shadow: none;
   }
   .apps-grid-panel {
@@ -2116,9 +2249,22 @@ output {
     gap: 10px;
   }
   .client-card-item {
+    flex-wrap: nowrap;
     box-shadow: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    height: 100%;
+    padding: 14px 16px;
+  }
+  .client-card-item.span-wide {
+    grid-column: 1 / -1;
+  }
+  .client-card-item.dns-app-card {
+    background: linear-gradient(
+      135deg,
+      rgba(var(--accent-3-rgb), 0.1),
+      rgba(var(--accent-rgb), 0.06)
+    );
   }
 
   .guide-card {
