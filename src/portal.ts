@@ -222,10 +222,10 @@ function rawResponse(
     "subscription-userinfo": `upload=${sum("up")}; download=${sum("down")}; total=${parts.some((x) => !x.total) ? 0 : sum("total")}; expire=${ends.length ? Math.floor(Math.min(...ends) / 1000) : 0}`,
     "profile-title": "base64:" + b64(s.dsub_brand || s.store_name),
     "profile-web-page-url": url,
-    announce: "base64:" + b64(s.dsub_notice || s.store_name),
     "support-url": support,
     "profile-update-interval": "6",
   };
+  if (s.dsub_notice) headers.announce = "base64:" + b64(s.dsub_notice);
   if (parts.length > 1) check(uris.length, "upstream", 502);
   return new Response(
     single

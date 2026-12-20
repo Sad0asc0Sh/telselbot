@@ -120,20 +120,23 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   }
   async updateClient(id: string, change: Partial<ClientInput>) {
     const d = { ...(await this.getClient(id)), ...change };
+    if (change.ips !== undefined) d.ips = change.ips.map(ipAddress);
     validate(d);
     return this.json<DnsClient>("/clients/" + encodeURIComponent(id), "PUT", d);
   }
   toggleClient(id: string, enabled: boolean) {
-    return this.json<DnsClient>("/clients/" + id, "PATCH", { enabled });
+    return this.json<DnsClient>("/clients/" + encodeURIComponent(id), "PATCH", {
+      enabled,
+    });
   }
   async setEnabled(id: string, enabled: boolean) {
     await this.toggleClient(id, enabled);
   }
   async deleteClient(id: string) {
-    await this.json("/clients/" + id, "DELETE");
+    await this.json("/clients/" + encodeURIComponent(id), "DELETE");
   }
   async resetUsage(id: string) {
-    await this.json("/clients/" + id + "/reset", "POST");
+    await this.json("/clients/" + encodeURIComponent(id) + "/reset", "POST");
   }
   async testConnection() {
     await this.getSettings();

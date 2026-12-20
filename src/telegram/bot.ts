@@ -287,7 +287,8 @@ async function handle(
     if (st.action === "setting") {
       const f = fields.find((x) => x.key === v);
       check(f && f.type !== "secret");
-      return perform("settings", { [v]: text === "-" ? "" : text });
+      const value = f.type === "number" ? digits(text) : text;
+      return perform("settings", { [v]: value === "-" ? "" : value });
     }
     if (st.action === "adjust")
       return perform("adjust", { telegram_id: v, delta: digits(text), key });

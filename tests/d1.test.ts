@@ -6,6 +6,7 @@ import { required, rows, user, run } from "../src/core";
 import { place, adjust, settle, type Draft } from "../src/financial";
 import { snapshot, restore } from "../src/services/backup";
 import { messages, ticket } from "../src/services/tickets";
+import { adminWrite } from "../src/services/admin";
 it("uses Wrangler D1 for contention, rollback, callback replay and atomic restore", async () => {
   const proxy = await getPlatformProxy({
     persist: false,
@@ -67,9 +68,22 @@ it("uses Wrangler D1 for contention, rollback, callback replay and atomic restor
     });
     const t = await ticket(e, 100, 0, "hello");
     expect((await messages(e, t.id, 100))[0].body).toBe("hello");
+    const discount = { code: "SAVE", percent: 20, max_uses: 3 };
+    await adminWrite(e, "discounts", discount);
+    await run(e, "UPDATE discount_codes SET uses=2 WHERE code='SAVE'");
+    await expect(
+      adminWrite(e, "discounts", { ...discount, max_uses: 1 }),
+    ).rejects.toMatchObject({ code: "conflict", status: 409 });
+    expect(
+      await required(
+        e,
+        "SELECT uses,max_uses FROM discount_codes WHERE code='SAVE'",
+      ),
+    ).toEqual({ uses: 2, max_uses: 3 });
     const file = await snapshot(e);
     await run(e, "UPDATE users SET balance=15");
     await restore(e, file);
+    expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
     expect(await required(e, "SELECT balance FROM users")).toEqual({
       balance: 100,
     });

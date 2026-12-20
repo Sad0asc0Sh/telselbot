@@ -1,5 +1,5 @@
 import { it, expect, afterEach, vi } from "vitest";
-import { panels, dnsClient, seed } from "./panels";
+import { panels, dnsClient, vpnClient, seed } from "./panels";
 import { env } from "./env";
 import { ThreeXUI, GiB } from "../src/providers/threexui";
 import { Dn3UI, endpoints } from "../src/providers/dn3ui";
@@ -45,8 +45,7 @@ it("extends negative expiry, updates a flat client and resets preserved bytes", 
   const a = await x.renew("a", increment, [2]);
   expect(a).toEqual({ expiresAt: -6 * DAY, bytes: 14 * GiB });
   expect(calls.at(-1)?.body).toEqual({
-    email: "a",
-    enable: true,
+    ...vpnClient,
     totalGB: 14 * GiB,
     expiryTime: -6 * DAY,
   });
@@ -60,6 +59,63 @@ it("extends negative expiry, updates a flat client and resets preserved bytes", 
   expect(
     (await x.renew("a", { ...increment, resetUsage: true }, [2])).bytes,
   ).toEqual(4 * GiB);
+});
+it("round trips the entire 3X-UI client without posting inbound IDs on disable, renewal and enable", async () => {
+  const { calls } = panels();
+  await x.setEnabled("a", false);
+  const q = { expiresAt: Date.now() + DAY, bytes: 20 * GiB };
+  await x.applyRenewal("a", q);
+  await x.setEnabled("a", false);
+  await x.setEnabled("a", true);
+  const renewed = { ...vpnClient, totalGB: q.bytes, expiryTime: q.expiresAt };
+  const posted = calls.filter((c) => c.method === "POST");
+  expect(posted.map((c) => c.body)).toEqual([
+    { ...vpnClient, enable: false },
+    renewed,
+    { ...renewed, enable: false },
+    renewed,
+  ]);
+  expect(calls.map((c) => c.path)).toEqual(
+    posted.flatMap(() => ["/clients/get/a", "/clients/update/a"]),
+  );
+  expect(await x.getClient("a")).toMatchObject(renewed);
+});
+it("serializes a v3 database record using the panel's client UUID and address list", async () => {
+  const { api, calls } = panels();
+  api.mockResolvedValueOnce(
+    Response.json({
+      success: true,
+      obj: {
+        client: {
+          ...vpnClient,
+          id: 123,
+          uuid: vpnClient.id,
+          allowedIPs: "10.0.0.2/32, fd00::2/128",
+        },
+        inboundIds: [2],
+      },
+    }),
+  );
+  await x.setEnabled("a", false);
+  expect(calls[0].body).toMatchObject({
+    ...vpnClient,
+    enable: false,
+    allowedIPs: ["10.0.0.2/32", "fd00::2/128"],
+  });
+  expect(calls[0].body).not.toHaveProperty("inboundIds");
+});
+it("accepts null traffic before first use but rejects malformed traffic", async () => {
+  const { api } = panels();
+  api.mockResolvedValueOnce(Response.json({ success: true, obj: null }));
+  expect(await x.getClientTraffic("a")).toEqual({
+    up: 0,
+    down: 0,
+    total: 0,
+    expiryTime: 0,
+    enable: true,
+  });
+  api.mockResolvedValueOnce(Response.json({ success: true, obj: { up: 1 } }));
+  await expect(x.getClientTraffic("a")).rejects.toThrow("upstream");
 });
 it("falls back only for unsupported reset routes", async () => {
   const { api, calls } = panels();
@@ -95,6 +151,27 @@ it("preserves DNS fields on PUT and uses decimal quotas and enabled listeners", 
     "DNS IPv4": "203.0.113.2",
     DoH: "https://resolver.example:2053/resolve",
   });
+});
+it("normalizes changed DNS addresses, rejects invalid IPs and encodes ID path segments", async () => {
+  const { clients, calls, api } = panels();
+  clients.push({ ...dnsClient });
+  await d.updateClient("12", { ips: [" 2001:0db8::0001 ", " 192.0.2.2 "] });
+  expect(clients[0].ips).toEqual(["2001:db8::1", "192.0.2.2"]);
+  await expect(d.updateClient("12", { ips: ["not-an-ip"] })).rejects.toThrow(
+    "badIP",
+  );
+  expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+  api.mockImplementation(async () => Response.json({ ok: true }));
+  const id = "12/a?#";
+  await d.toggleClient(id, false);
+  await d.deleteClient(id);
+  await d.resetUsage(id);
+  const url = "https://dns.example/secret/api/v1/clients/12%2Fa%3F%23";
+  expect(api.mock.calls.slice(-3).map(([u]) => u)).toEqual([
+    url,
+    url,
+    url + "/reset",
+  ]);
 });
 it("rejects an active or unmanaged IP owner then reclaims only a matching inactive store link", async () => {
   const e = env(),

@@ -50,8 +50,13 @@ export const vpnClient = {
   email: "a",
   totalGB: 10 * 1024 ** 3,
   expiryTime: -86400000,
-  id: 123,
-  uuid: "abc",
+  id: "32d08426-5f05-4dfb-a7ff-921c53db7368",
+  password: "test-password",
+  subId: "existing-sub",
+  enable: true,
+  limitIp: 3,
+  tgId: 42,
+  comment: "keep me",
 };
 export function panels() {
   const calls: {
@@ -89,25 +94,39 @@ export function panels() {
     if (url.host === "api.telegram.org")
       return Response.json({ ok: true, result: {} });
     if (url.host === "vpn.example") {
-      if (path === "/clients/add") vpn = { ...vpn, ...body.client };
-      if (path.includes("/clients/update/")) Object.assign(vpn, body);
+      if (path === "/clients/add") vpn = body.client;
+      if (path.startsWith("/clients/update/")) {
+        const required = [
+          "id",
+          "password",
+          "subId",
+          "email",
+          "totalGB",
+          "expiryTime",
+          "enable",
+        ];
+        if (
+          !body ||
+          required.some((k) => !Object.hasOwn(body, k)) ||
+          "inboundIds" in body
+        )
+          return Response.json({ success: false }, { status: 400 });
+        vpn = body;
+      }
       return Response.json({
         success: true,
-        obj:
-          path === "/clients/get/a"
-            ? { client: vpn }
-            : path.includes("/clients/get/")
-              ? { client: vpn }
-              : path.includes("traffic/")
-                ? {
-                    up: 2 * 1024 ** 3,
-                    down: 1 * 1024 ** 3,
-                    total: vpn.totalGB,
-                    expiryTime: vpn.expiryTime,
-                  }
-                : path.endsWith("/list")
-                  ? [{ id: 2 }, { id: 3 }]
-                  : null,
+        obj: path.includes("/clients/get/")
+          ? { client: vpn, inboundIds: [2, 3] }
+          : path.includes("traffic/")
+            ? {
+                up: 2 * 1024 ** 3,
+                down: 1 * 1024 ** 3,
+                total: vpn.totalGB,
+                expiryTime: vpn.expiryTime,
+              }
+            : path.endsWith("/list")
+              ? [{ id: 2 }, { id: 3 }]
+              : null,
       });
     }
     if (path === "/settings")

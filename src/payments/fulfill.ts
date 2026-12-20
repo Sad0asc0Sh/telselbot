@@ -1,6 +1,7 @@
 import {
   check,
   DAY,
+  Problem,
   query,
   required,
   rows,
@@ -184,12 +185,13 @@ async function provision(
   ]);
 }
 export async function finalizePaidOrder(e: Env, id: string, retry = false) {
+  const previous = retry ? "failed" : "paid";
   const o = await one<Order>(
     e,
     "UPDATE orders SET status='processing',updated_at=? WHERE id=? AND status=? RETURNING *",
     Date.now(),
     id,
-    retry ? "failed" : "paid",
+    previous,
   );
   if (!o) return getOrder(e, id);
   const sid = o.kind === "topup" ? null : o.subscription_id || id;
@@ -232,14 +234,21 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
       ...(sid ? [refreshStatus(e, sid)] : []),
     ]);
     return { ...o, status: "fulfilled", subscription_id: sid };
-  } catch {
+  } catch (err) {
+    const contended =
+      o.kind === "renew" &&
+      !held &&
+      err instanceof Problem &&
+      err.code === "busy";
+    const status = contended ? previous : "failed";
     await run(
       e,
-      "UPDATE orders SET status='failed',updated_at=? WHERE id=?",
+      "UPDATE orders SET status=?,updated_at=? WHERE id=?",
+      status,
       Date.now(),
       id,
     );
-    return { ...o, status: "failed" };
+    return { ...o, status };
   } finally {
     if (held)
       await run(

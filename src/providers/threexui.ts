@@ -20,6 +20,8 @@ interface Client {
   email: string;
   id: string | number;
   uuid?: string;
+  password?: string;
+  allowedIPs?: string | string[];
   subId: string;
   totalGB: number;
   expiryTime: number;
@@ -145,7 +147,11 @@ export class ThreeXUI
     return true;
   }
   async getClientTraffic(email: string) {
-    const t = await this.api<Traffic>("/clients/traffic/" + segment(email));
+    const t = await this.api<Traffic | null>(
+      "/clients/traffic/" + segment(email),
+    );
+    if (t === null)
+      return { up: 0, down: 0, total: 0, expiryTime: 0, enable: true };
     check(t && Number.isFinite(t.up + t.down), "upstream");
     return t;
   }
@@ -179,9 +185,28 @@ export class ThreeXUI
       ),
     };
   }
-  async applyRenewal(email: string, q: Quota) {
+  private async updateClient(
+    email: string,
+    change: { enable: boolean; expiryTime?: number; totalGB?: number },
+  ) {
+    const { inboundIds: _inboundIds, ...existing } =
+      await this.getClient(email);
+    // v3 can return a database row. The update API takes the protocol UUID and an address list.
+    if (typeof existing.id === "number" && typeof existing.uuid === "string")
+      existing.id = existing.uuid;
+    if (typeof existing.allowedIPs === "string")
+      existing.allowedIPs = existing.allowedIPs
+        .split(",")
+        .map((ip) => ip.trim())
+        .filter(Boolean);
     await this.api("/clients/update/" + segment(email), "POST", {
+      ...existing,
       email,
+      ...change,
+    });
+  }
+  async applyRenewal(email: string, q: Quota) {
+    await this.updateClient(email, {
       expiryTime: q.expiresAt,
       totalGB: q.bytes,
       enable: true,
@@ -210,10 +235,7 @@ export class ThreeXUI
     return q;
   }
   async setEnabled(email: string, enable: boolean) {
-    await this.api("/clients/update/" + segment(email), "POST", {
-      email,
-      enable,
-    });
+    await this.updateClient(email, { enable });
   }
   async deleteClient(email: string) {
     await this.api("/clients/del/" + segment(email), "POST");

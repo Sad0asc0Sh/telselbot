@@ -2,16 +2,16 @@ import { afterEach, it, expect, vi } from "vitest";
 import { env } from "./env";
 import { panels, seed } from "./panels";
 import { DAY, rows, required, run, user } from "../src/core";
-import { adjust } from "../src/financial";
+import { adjust, getOrder } from "../src/financial";
 import { checkout } from "../src/payments";
 import { finalizePaidOrder, links, service } from "../src/payments/fulfill";
 import { activate } from "../src/services/dns";
-import { saveSettings } from "../src/config/settings-schema";
+import { fields, saveSettings, settings } from "../src/config/settings-schema";
 import { scheduled } from "../src/services/cron";
 import { processUpdate } from "../src/telegram/bot";
 import { ThreeXUI } from "../src/providers/threexui";
 import { app } from "../src";
-import { sendBackup } from "../src/services/backup";
+import { restore, sendBackup } from "../src/services/backup";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -24,6 +24,39 @@ async function store(bundle = true) {
   await saveSettings(e, { backup_enabled: false });
   return { e, ...mock };
 }
+it("leaves a contended renewal paid until Cron can fulfill it without a second charge", async () => {
+  const { e, calls } = await store();
+  const sub = await checkout(e, 1, { method: "wallet", plan: 1, key: "new" });
+  const until = Date.now() + 60_000;
+  await run(
+    e,
+    "UPDATE subscription_links SET locked_until=? WHERE panel_id=1",
+    until,
+  );
+  const order = await checkout(e, 1, {
+    method: "wallet",
+    subscription: sub.id,
+    key: "renew",
+  });
+  expect(order.status).toBe("paid");
+  expect((await getOrder(e, order.id)).status).toBe("paid");
+  expect(
+    await required(
+      e,
+      "SELECT locked_until FROM subscription_links WHERE panel_id=1",
+    ),
+  ).toEqual({ locked_until: until });
+  const updates = () =>
+    calls.filter((c) => c.path.startsWith("/clients/update/"));
+  expect(updates()).toHaveLength(0);
+  await run(e, "UPDATE subscription_links SET locked_until=0");
+  await scheduled(e, Math.floor(Date.now() / 1200000) * 1200000 + 900000);
+  expect((await getOrder(e, order.id)).status).toBe("fulfilled");
+  expect(updates()).toHaveLength(1);
+  expect(await required(e, "SELECT balance FROM users")).toEqual({
+    balance: 300,
+  });
+});
 it("resumes after a failed reset without adding quota or extending pending DNS twice", async () => {
   const { e, calls } = await store();
   const o = await checkout(e, 1, { method: "wallet", plan: 1, key: "new" });
@@ -37,6 +70,14 @@ it("resumes after a failed reset without adding quota or extending pending DNS t
     mode: "carry",
   });
   expect(renewal.status).toBe("failed");
+  await run(
+    e,
+    "UPDATE subscription_links SET locked_until=?",
+    Date.now() + 60_000,
+  );
+  expect((await finalizePaidOrder(e, renewal.id, true)).status).toBe("failed");
+  expect((await getOrder(e, renewal.id)).status).toBe("failed");
+  await run(e, "UPDATE subscription_links SET locked_until=0");
   expect((await finalizePaidOrder(e, renewal.id, true)).status).toBe(
     "fulfilled",
   );
@@ -125,6 +166,26 @@ it("processes a webhook checkout across a KV cache miss and a repeated button pr
     balance: 400,
   });
 });
+it("accepts Persian and Arabic digits in the Telegram numeric settings prompt", async () => {
+  const { e } = await store();
+  const id = Number(e.OWNER_ID);
+  const key = "backup_interval_hours";
+  const index = fields.findIndex((f) => f.key === key);
+  await processUpdate(e, {
+    update_id: 101,
+    callback_query: {
+      id: "101",
+      data: "set:" + index,
+      from: { id },
+      message: { from: { id: 10 }, chat: { id } },
+    },
+  });
+  await processUpdate(e, {
+    update_id: 102,
+    message: { chat: { id }, from: { id }, text: "۱٢" },
+  });
+  expect((await settings(e, true))[key]).toBe("12");
+});
 it("reserves one discount use atomically and rolls back the losing order", async () => {
   const { e } = await store(false);
   await run(
@@ -169,18 +230,119 @@ it("combines two subscription payloads and removes duplicate URIs", async () => 
     "upload=8; download=12; total=40; expire=2000000000",
   );
 });
-it("streams the DNS archive as a multipart Telegram document", async () => {
+it("streams the DNS archive with the exact multipart length and intact bytes", async () => {
   const { e, api } = await store();
-  let body = "";
+  const archive = new Uint8Array([0x28, 0xb5, 0x2f, 0xfd, 0, 255, 13, 10]);
   api.mockResolvedValueOnce(
-    new Response("binary", { headers: { "content-type": "application/zstd" } }),
+    new Response(archive, {
+      headers: {
+        "content-type": "application/zstd",
+        "content-length": String(archive.byteLength),
+      },
+    }),
   );
   api.mockImplementationOnce(async (url, options) => {
     expect(url.endsWith("sendDocument")).toBe(true);
-    body = await new Response(options?.body).text();
+    expect(options?.body).toBeInstanceOf(ReadableStream);
+    const headers = new Headers(options?.headers);
+    const body = await new Response(options?.body).arrayBuffer();
+    expect(headers.get("content-length")).toBe(String(body.byteLength));
+    const form = await new Response(body, { headers }).formData();
+    expect(form.get("chat_id")).toBe(e.OWNER_ID);
+    const file = form.get("document") as File;
+    expect(file.name).toBe("dns-1.tar.zst");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(archive);
     return Response.json({ ok: true });
   });
   await sendBackup(e, 1);
-  expect(body).toContain('filename="dns-1.tar.zst"');
-  expect(body).toContain("binary");
+});
+it.each(["2", "4"])(
+  "stops a panel stream that disagrees with its declared size of %s bytes",
+  async (length) => {
+    const { e, api } = await store();
+    api.mockResolvedValueOnce(
+      new Response("abc", { headers: { "content-length": length } }),
+    );
+    api.mockImplementationOnce(async (_url, options) => {
+      await new Response(options?.body).arrayBuffer();
+      return Response.json({ ok: true });
+    });
+    await expect(sendBackup(e, 2)).rejects.toMatchObject({
+      code: "upstream",
+      status: 502,
+    });
+  },
+);
+it("rejects an oversized declared archive before upload and defaults to Persian without an owner row", async () => {
+  const { e, api, calls } = await store();
+  api.mockResolvedValueOnce(
+    new Response("archive", {
+      headers: { "content-length": String(48 * 1024 * 1024 + 1) },
+    }),
+  );
+  await expect(sendBackup(e, 1)).rejects.toMatchObject({
+    code: "large",
+    status: 413,
+  });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].path).toMatch(/sendMessage$/);
+  expect(calls[0].body.text).toContain("چندبخشی");
+});
+it("sends the restorable encrypted D1 snapshot as JSON FormData", async () => {
+  const { e, calls } = await store();
+  await sendBackup(e);
+  expect(calls[0].path).toMatch(/sendDocument$/);
+  const form = calls[0].body as FormData;
+  expect(form).toBeInstanceOf(FormData);
+  expect(form.get("chat_id")).toBe(e.OWNER_ID);
+  const file = form.get("document") as File;
+  expect(file.name).toMatch(/^store-\d+\.json$/);
+  expect(file.type).toBe("application/json");
+  await run(e, "UPDATE users SET balance=0");
+  await restore(e, await file.text());
+  expect(await required(e, "SELECT balance FROM users")).toEqual({
+    balance: 500,
+  });
+});
+it.each([null, "unknown"])(
+  "buffers a panel backup with content-length %s as FormData",
+  async (length) => {
+    const { e, api, calls } = await store();
+    const headers = new Headers();
+    if (length) headers.set("content-length", length);
+    api.mockResolvedValueOnce(new Response("database", { headers }));
+    await sendBackup(e, 2);
+    const form = calls[0].body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    expect(form.get("chat_id")).toBe(e.OWNER_ID);
+    const file = form.get("document") as File;
+    expect(file.name).toBe("x-ui.db");
+    expect(await file.text()).toBe("database");
+  },
+);
+it("stops an unbounded archive at 24 MiB and notifies the backup chat in the owner's language", async () => {
+  const { e, api, calls } = await store();
+  e.BACKUP_CHAT_ID = "-100";
+  await user(e, 99, "Owner");
+  await run(e, "UPDATE users SET lang='en' WHERE telegram_id=99");
+  api.mockResolvedValueOnce(
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new Uint8Array(24 * 1024 * 1024 + 1));
+          c.close();
+        },
+      }),
+    ),
+  );
+  await expect(sendBackup(e, 1)).rejects.toMatchObject({
+    code: "large",
+    status: 413,
+  });
+  expect(calls).toHaveLength(1);
+  expect(calls[0].path).toMatch(/sendMessage$/);
+  expect(calls[0].body).toMatchObject({
+    chat_id: e.BACKUP_CHAT_ID,
+    text: expect.stringContaining("multipart"),
+  });
 });

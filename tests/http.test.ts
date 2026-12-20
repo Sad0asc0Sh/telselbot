@@ -8,6 +8,7 @@ import { service, links } from "../src/payments/fulfill";
 import { hex, hmac, rows, type Env } from "../src/core";
 import { initData } from "../src/auth";
 import { adminWrite } from "../src/services/admin";
+import { saveSettings } from "../src/config/settings-schema";
 afterEach(() => vi.unstubAllGlobals());
 function http(e: Env) {
   const tasks: Promise<unknown>[] = [];
@@ -47,6 +48,7 @@ it("serves HTML, raw VPN app headers and registers only trusted CF-Connecting-IP
     "upload=4; download=6; total=20; expire=2000000000",
   );
   expect(raw.headers.get("profile-title")).toMatch(/^base64:/);
+  expect(raw.headers.has("announce")).toBe(false);
   expect(raw.headers.get("profile-web-page-url")).toBe(e.PUBLIC_URL + path);
   expect(atob(await raw.text())).toContain("vless://");
   const csrf = html.match(/name="csrf" content="([^"]+)"/)![1];
@@ -67,6 +69,13 @@ it("serves HTML, raw VPN app headers and registers only trusted CF-Connecting-IP
   expect(mock.clients[0].ips).toEqual(["198.51.100.7"]);
   expect((await post(e.PUBLIC_URL)).status).toBe(200);
   expect(mock.clients.length).toBe(1);
+});
+it("sends the configured announcement as a base64 subscription header", async () => {
+  const { e, req, path } = await fixture();
+  await saveSettings(e, { dsub_notice: "Maintenance" });
+  expect((await req(path)).headers.get("announce")).toBe(
+    "base64:" + btoa("Maintenance"),
+  );
 });
 it("returns plain DNS without disabled listeners and provisions nothing before activation", async () => {
   const { req, path, e, o, mock } = await fixture(false);

@@ -1,17 +1,19 @@
 import { it, expect } from "vitest";
 import { env } from "./env";
 import { guarded, restore, snapshot } from "../src/services/backup";
-import { required, run, open, seal } from "../src/core";
+import { required, rows, run, open, seal } from "../src/core";
 import { seed } from "./panels";
 import { adjust } from "../src/financial";
 it("round trips the complete encrypted schema including foreign keys and rejects tampering", async () => {
   const e = env();
+  expect(await required(e, "PRAGMA foreign_keys")).toEqual({ foreign_keys: 1 });
   await seed(e);
   await adjust(e, 1, 70, "bonus");
   const file = await snapshot(e);
   expect(file).not.toContain("Ali");
   await run(e, "UPDATE users SET balance=1");
   await restore(e, file);
+  expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
   expect(await required(e, "SELECT balance FROM users")).toEqual({
     balance: 70,
   });
@@ -29,7 +31,7 @@ it("round trips the complete encrypted schema including foreign keys and rejects
         encrypted: await seal(e, JSON.stringify(payload), "store-snapshot-v1"),
       }),
     ),
-  ).rejects.toThrow();
+  ).rejects.toThrow(/FOREIGN KEY constraint failed/i);
   expect(await required(e, "SELECT balance FROM users")).toEqual({
     balance: 70,
   });

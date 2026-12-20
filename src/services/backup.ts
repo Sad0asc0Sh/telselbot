@@ -1,6 +1,7 @@
 import {
   check,
   encoder,
+  one,
   open,
   Problem,
   query,
@@ -39,6 +40,8 @@ const TABLE_LIMIT = 1_800_000,
   SNAPSHOT_LIMIT = 7_000_000;
 export const DNS_MAX = 48 * 1024 * 1024;
 export const VPN_MAX = 50 * 1024 * 1024;
+const BUFFER_MAX = 24 * 1024 * 1024;
+const storeFilename = () => "store-" + Date.now() + ".json";
 async function columns(e: Env) {
   const meta = await rows<{ name: string; col: string }>(
     e,
@@ -136,7 +139,7 @@ export async function restore(e: Env, file: string) {
 export async function backupFile(e: Env, panel: number) {
   if (!panel)
     return {
-      name: "store-" + Date.now() + ".json",
+      name: storeFilename(),
       response: new Response(await snapshot(e), {
         headers: { "Content-Type": "application/json" },
       }),
@@ -155,12 +158,12 @@ export async function backupFile(e: Env, panel: number) {
     response,
   };
 }
+function contentLength(response: Response) {
+  const value = response.headers.get("content-length");
+  return value !== null && /^\d+$/.test(value) ? Number(value) : null;
+}
 export function guarded(response: Response, max: number) {
-  check(
-    response.body && Number(response.headers.get("content-length")) <= max,
-    "large",
-    413,
-  );
+  check(response.body && (contentLength(response) ?? 0) <= max, "large", 413);
   let size = 0;
   return response.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -172,50 +175,85 @@ export function guarded(response: Response, max: number) {
     }),
   );
 }
+function documentForm(id: string, name: string, file: Blob) {
+  const body = new FormData();
+  body.append("chat_id", id);
+  body.append("document", file, name);
+  return { body };
+}
+async function backupUpload(
+  e: Env,
+  panel: number,
+  id: string,
+): Promise<RequestInit> {
+  if (!panel) {
+    const raw = await snapshot(e);
+    return documentForm(
+      id,
+      storeFilename(),
+      new Blob([raw], { type: "application/json" }),
+    );
+  }
+  const { name, response, max } = await backupFile(e, panel);
+  const length = contentLength(response);
+  if (length === null) {
+    const file = await new Response(
+      guarded(response, Math.min(max, BUFFER_MAX)),
+    ).blob();
+    return documentForm(id, name, file);
+  }
+  check(response.body && length <= max, "large", 413);
+  const boundary = "backup" + random();
+  const header = encoder.encode(
+    `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${id}\r\n--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+  );
+  const footer = encoder.encode(`\r\n--${boundary}--\r\n`);
+  const size = header.byteLength + length + footer.byteLength;
+  let written = 0;
+  const stream = response.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      start(c) {
+        c.enqueue(header);
+      },
+      transform(chunk, c) {
+        written += chunk.byteLength;
+        check(written <= length, "upstream", 502);
+        c.enqueue(chunk);
+      },
+      flush(c) {
+        check(written === length, "upstream", 502);
+        c.enqueue(footer);
+      },
+    }),
+  );
+  return {
+    headers: {
+      "Content-Type": "multipart/form-data; boundary=" + boundary,
+      "Content-Length": String(size),
+    },
+    // Workers derives Content-Length from the body, ignoring a manually set header.
+    body:
+      typeof FixedLengthStream === "undefined"
+        ? stream
+        : stream.pipeThrough(new FixedLengthStream(size)),
+  };
+}
 export async function sendBackup(e: Env, panel = 0) {
   const id = e.BACKUP_CHAT_ID || e.OWNER_ID;
   try {
-    const { name, response, max } = await backupFile(e, panel);
-    const boundary = "backup" + random(),
-      reader = guarded(response, max).getReader();
-    const header = `--${boundary}\r\nContent-Disposition: form-data; name="chat_id"\r\n\r\n${id}\r\n--${boundary}\r\nContent-Disposition: form-data; name="document"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`;
-    let failure: unknown;
-    const stream = new ReadableStream<Uint8Array>({
-      start(c) {
-        c.enqueue(encoder.encode(header));
-      },
-      async pull(c) {
-        try {
-          const { value, done } = await reader.read();
-          if (done) {
-            c.enqueue(encoder.encode(`\r\n--${boundary}--\r\n`));
-            c.close();
-          } else c.enqueue(value);
-        } catch (err) {
-          failure = err;
-          c.error(err);
-        }
-      },
-      cancel() {
-        return reader.cancel();
-      },
-    });
     const r = await fetch(
       `https://api.telegram.org/bot${e.BOT_TOKEN}/sendDocument`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "multipart/form-data; boundary=" + boundary,
-        },
-        body: stream,
-      },
-    ).catch((err) => {
-      throw failure || err;
-    });
+      { method: "POST", ...(await backupUpload(e, panel, id)) },
+    );
     check(r.ok && (await r.json<{ ok: boolean }>()).ok, "upstream");
     return { ok: true };
   } catch (err) {
-    const { t } = await locale(e, "fa");
+    const owner = await one<{ lang: string }>(
+      e,
+      "SELECT lang FROM users WHERE telegram_id=?",
+      Number(e.OWNER_ID),
+    );
+    const { t } = await locale(e, owner?.lang || "fa");
     await send(
       e,
       id,

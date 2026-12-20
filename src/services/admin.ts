@@ -4,6 +4,7 @@ import {
   https,
   integer,
   one,
+  Problem,
   query,
   required,
   rows,
@@ -283,14 +284,20 @@ export async function adminWrite(e: Env, key: string, d: Data) {
         enabled(d.enabled ?? true),
       );
     case "discounts":
-      await run(
-        e,
-        "INSERT INTO discount_codes(code,percent,max_uses,expires_at) VALUES(?,?,?,?) ON CONFLICT(code) DO UPDATE SET percent=excluded.percent,max_uses=excluded.max_uses,expires_at=excluded.expires_at",
-        field(d.code, 40).toUpperCase(),
-        integer(d.percent, 1, 100),
-        integer(d.max_uses),
-        integer(d.expires_at ?? 0, 0),
-      );
+      try {
+        await run(
+          e,
+          "INSERT INTO discount_codes(code,percent,max_uses,expires_at) VALUES(?,?,?,?) ON CONFLICT(code) DO UPDATE SET percent=excluded.percent,max_uses=excluded.max_uses,expires_at=excluded.expires_at",
+          field(d.code, 40).toUpperCase(),
+          integer(d.percent, 1, 100),
+          integer(d.max_uses),
+          integer(d.expires_at ?? 0, 0),
+        );
+      } catch (err) {
+        if (/CHECK constraint failed/i.test(String(err)))
+          throw new Problem("conflict", 409);
+        throw err;
+      }
       break;
     case "broadcast":
       await run(

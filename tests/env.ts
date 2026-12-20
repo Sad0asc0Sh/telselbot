@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { Env } from "../src/core";
 export function env() {
   const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON;");
   db.exec(readFileSync("migrations/0001_init.sql", "utf8"));
   function stmt(sql: string, args: unknown[] = []) {
     const all = () => {
