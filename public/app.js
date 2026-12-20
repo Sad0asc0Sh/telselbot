@@ -524,7 +524,7 @@ async function renderAdmin() {
           : ""
       }
     </aside>
-    <div class="adm-main">
+    <div class="adm-main${section === "orders" ? " adm-main-orders" : ""}">
       <header class="adm-topbar">
         <div class="adm-topbar-start">
           <button type="button" class="soft btn-icon adm-burger" id="admBurger" aria-label="${label("menu")}">${icon("menu")}</button>
@@ -537,7 +537,7 @@ async function renderAdmin() {
           <span class="live-dot" title="Live"></span>
           ${langPicker()}
           <button type="button" class="soft btn-icon" id="admThemeBtn" title="${label(adminMode === "dark" ? "modeLight" : "modeDark")}">${icon(adminMode === "dark" ? "sun" : "moon")}</button>
-          ${btn("refresh", () => renderAdmin(), "soft btn-sm", "refresh")}
+          <button type="button" class="soft btn-sm adm-refresh" aria-label="${label("refresh")}" title="${label("refresh")}" ${attr(() => renderAdmin())}>${icon("refresh")}<span>${label("refresh")}</span></button>
         </div>
       </header>
       <main class="adm-content" id="content">${skeletons(3)}</main>
@@ -783,12 +783,12 @@ async function adminBody() {
           })}>${label(s || "filterAll")}</button>`,
       )
       .join("")}</div>
-      <div class="toolbar"><input id="adminFilterSearch" class="toolbar-search" placeholder="${label("searchOrders")}" value="${esc(searchQ)}">${btn("search", () => {
+      <div class="toolbar"><input id="adminFilterSearch" class="toolbar-search" aria-label="${label("searchOrders")}" placeholder="${label("searchOrders")}" value="${esc(searchQ)}">${btn("orderSearch", () => {
         searchQ = $("#adminFilterSearch")?.value.trim() || "";
         page = 0;
         renderAdmin();
       }, "soft btn-sm")}</div>
-      <div class="card">${ordersTable(items)}</div>${pagerHtml(items.length)}`;
+      <div class="card${items.length ? " orders-card" : ""}">${ordersTable(items)}</div>${pagerHtml(items.length)}`;
   }
 
   if (k === "users") {
@@ -1030,11 +1030,14 @@ function pagerHtml(count) {
 
 function ordersTable(list) {
   if (!list.length) return empty();
-  return `<div class="table-wrap"><table><thead><tr><th>${label("orderId")}</th><th>${label("user")}</th><th>${label("planName")}</th><th>${label("amount")}</th><th>${label("date")}</th><th>${label("status")}</th><th>${label("actions")}</th></tr></thead><tbody>${list
+  const columns = ["orderId", "user", "planName", "amount", "date", "status", "actions"].map(label);
+  return `<div class="table-wrap orders-table-wrap"><table class="orders-table" role="table"><thead role="rowgroup"><tr role="row">${columns
+    .map((heading) => `<th scope="col" role="columnheader">${heading}</th>`)
+    .join("")}</tr></thead><tbody role="rowgroup">${list
     .map((o) => {
       let actions = "";
       if (o.status === "review")
-        actions += btn("receipt", async () => {
+        actions += btn("orderReceipt", async () => {
           let image = "";
           if (o.photo) {
             const r = await api("photo/" + o.id, undefined, true);
@@ -1043,22 +1046,25 @@ function ordersTable(list) {
             image = `<img class="receipt-img" alt="${label("photo")}" src="${url}">`;
           }
           show(
-            "receipt",
+            "orderReceipt",
             `<div class="ud-stats"><div class="ud-stat"><small>${label("amount")}</small><b>${money(o.amount)}</b></div><div class="ud-stat"><small>${label("user")}</small><b>${o.telegram_id}</b></div></div><p>${esc(o.receipt || "")}</p>${image}<div class="actions" style="margin-top:14px">${btn("approve", () => write("approve", { id: o.id }), "success")}${btn("reject", () => write("reject", { id: o.id }), "danger")}</div>`,
             true,
           );
         }, "primary-soft btn-sm");
       if (o.status === "failed")
         actions += btn("retry", () => confirmDialog("retryHint", () => write("retry", { id: o.id })), "soft btn-sm");
-      return `<tr>
-        <td class="mono ltr">${esc(o.id)}</td>
-        <td><strong>${esc(o.user_name || o.telegram_id)}</strong></td>
-        <td>${esc(o.plan_name || label(o.kind))} · ${label(o.method)}</td>
-        <td><strong>${money(o.amount)}</strong></td>
-        <td class="mono muted ltr">${fmtDate(o.created_at, true)}</td>
-        <td>${status(o.status)}</td>
-        <td><div class="cell-actions">${actions || "—"}</div></td>
-      </tr>`;
+      const values = [
+        `<bdi dir="ltr" class="mono">${esc(o.id)}</bdi>`,
+        `<strong><bdi>${esc(o.user_name || o.telegram_id)}</bdi></strong>`,
+        `${o.plan_name ? `<bdi>${esc(o.plan_name)}</bdi>` : label(o.kind)} · ${label(o.method)}`,
+        `<strong>${money(o.amount)}</strong>`,
+        `<bdi dir="ltr" class="mono muted">${fmtDate(o.created_at, true)}</bdi>`,
+        status(o.status),
+        `<div class="cell-actions">${actions || "—"}</div>`,
+      ];
+      return `<tr role="row">${values
+        .map((value, i) => `<td role="cell"><span class="order-field-label" aria-hidden="true">${columns[i]}</span><div>${value}</div></td>`)
+        .join("")}</tr>`;
     })
     .join("")}</tbody></table></div>`;
 }

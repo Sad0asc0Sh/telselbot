@@ -906,6 +906,11 @@ tbody td {
 tbody tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: var(--surface-2); }
 .cell-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.orders-table { min-width: 680px; }
+.order-field-label { display: none; }
+@media (width > 760px) {
+  .orders-table td:nth-child(1), .orders-table td:nth-child(5) { white-space: nowrap; }
+}
 
 /* Settings Grid & Live Preview */
 .settings-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
@@ -976,9 +981,58 @@ tbody tr:hover { background: var(--surface-2); }
   }
   input, select, textarea { font-size: 16px; }
 }
+@media (max-width: 760px) {
+  .adm-main-orders .seg-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .adm-main-orders .seg-tabs button { min-height: 44px; padding: 5px; white-space: normal; }
+  .orders-card {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .orders-table-wrap { position: relative; overflow: visible; }
+  .orders-table { display: block; min-width: 0; }
+  .orders-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .orders-table tbody { display: grid; gap: 12px; }
+  .orders-table tbody tr {
+    display: grid;
+    gap: 7px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .orders-table td {
+    display: grid;
+    grid-template-columns: minmax(0, 6.75rem) minmax(0, 1fr);
+    align-items: baseline;
+    gap: 10px;
+    padding: 0;
+    border: 0;
+  }
+  .order-field-label { display: block; color: var(--muted); font-weight: 650; }
+  .orders-table .badge { white-space: normal; }
+  .orders-table .cell-actions button { min-height: 44px; white-space: normal; }
+}
 @media (max-width: 560px) {
   .kpi-grid, .fields, .ud-stats { grid-template-columns: 1fr; }
   .adm-topbar h1 { font-size: 16.5px; }
+  .adm-main-orders .adm-topbar { gap: 8px; flex-wrap: wrap; }
+  .adm-main-orders .adm-topbar-start, .adm-main-orders .adm-topbar-end { gap: 6px; }
+  .adm-main-orders .adm-crumb, .adm-main-orders .adm-refresh span { display: none; }
+  .adm-main-orders .adm-refresh { width: 38px; min-height: 38px; padding: 0; }
+  .adm-main-orders .toolbar-search { min-width: 0; max-width: none; }
+  .adm-main-orders .toolbar button { min-height: 44px; }
 }
 
 /* ==========================================================================

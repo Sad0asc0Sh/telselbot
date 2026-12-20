@@ -396,6 +396,8 @@ const text: Record<string, [string, string]> = {
   searchSettings: ["جستجوی تنظیمات…", "Search settings…"],
   searchUsers: ["جستجو با شناسه یا نام…", "Search by ID or name…"],
   searchOrders: ["جستجو با شناسه سفارش یا کاربر…", "Search order or user ID…"],
+  orderSearch: ["جستجو", "Search"],
+  orderReceipt: ["رسید پرداخت", "Payment receipt"],
   searchKeys: ["جستجوی کلید یا متن…", "Search key or text…"],
   modeLight: ["حالت روشن", "Light mode"],
   modeDark: ["حالت تیره", "Dark mode"],
