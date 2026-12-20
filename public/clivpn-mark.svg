@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="cMain" x1="12" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00B4FF"/>
+      <stop offset="50%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="cOrbit" x1="4" y1="26" x2="40" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00C8FF"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="#ffffff"/>
+  <path d="M51 22.2c-3.8-7.4-11.2-12.2-20-12.2-12.7 0-22 9.4-22 22s9.3 22 22 22c8.8 0 16.2-4.8 20-12.2l-9.2-4.6C39.8 41.3 35.8 44 31 44c-6.8 0-12-5.2-12-12s5.2-12 12-12c4.8 0 8.8 2.7 10.8 6.8L51 22.2Z" fill="url(#cMain)"/>
+  <path d="M6.5 29.5c2 5 9.5 8.8 20.5 9.4 1.6.1 3 .2 4.5.1-7.8-1.4-14.4-4.7-17.8-8.8 2.2-2 5.4-3.6 9.3-4.6-8.4.4-14.4 2-16.5 3.9Z" fill="url(#cOrbit)"/>
+  <path d="M32 19.5 42.5 23.2v8.2c0 6.4-4.5 11.4-10.5 13.6-6-2.2-10.5-7.2-10.5-13.6v-8.2L32 19.5Z" fill="#ffffff"/>
+  <circle cx="32" cy="29.4" r="3.4" fill="#08173F"/>
+  <path d="M30 31.2h4l1.1 6.2h-6.2l1.1-6.2Z" fill="#08173F"/>
+</svg>

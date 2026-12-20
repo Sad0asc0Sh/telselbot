@@ -528,12 +528,12 @@ function renderPortalPage(opts: {
   const heroCls = isBad ? " disconnected" : isWarn ? " pending_ip" : "";
   const stateCls = isBad ? "alert" : isWarn ? "warn" : "online";
   const ringColor = isBad
-    ? "#F0655F"
+    ? "#F43F5E"
     : remainPct >= 50
-      ? "#2DD4BF"
+      ? "brand"
       : remainPct >= 25
-        ? "#F4A94A"
-        : "#F0655F";
+        ? "#F59E0B"
+        : "#F43F5E";
 
   const heroMainHtml = isExpired
     ? `<span>${esc(t.expired)}</span>`
@@ -558,7 +558,7 @@ function renderPortalPage(opts: {
           </div>
         </div>
         <div class="ip-row-btns">
-          <button type="button" class="ip-copy-btn" data-qr-val="${esc(uri)}" aria-label="QR">${I.qr}</button>
+          <button type="button" class="ip-copy-btn icon-only" data-qr-val="${esc(uri)}" aria-label="QR">${I.qr}</button>
           <button type="button" class="ip-copy-btn" data-copy-val="${esc(uri)}">${I.copy} ${esc(t.copy)}</button>
         </div>
       </div>`;
@@ -666,7 +666,7 @@ function renderPortalPage(opts: {
 
         ${
           endpointRows
-            ? `<div class="action-dropdown-menu">${endpointRows}</div>`
+            ? `<div class="action-dropdown-menu dns-card-endpoints">${endpointRows}</div>`
             : `<p class="ip-hint-box">${esc(t.noDnsEndpoint)}</p>`
         }
       </section>`;
@@ -710,13 +710,13 @@ function renderPortalPage(opts: {
 
   const appsPanels = (["android", "ios", "desktop"] as const)
     .map(
-      (os) => `<div data-os-panel="${os}"${os === activeOs ? "" : " hidden"}>
+      (os) => `<div class="apps-grid-panel" data-os-panel="${os}"${os === activeOs ? "" : " hidden"}>
         ${APPS[os]
           .map(
             (a) => `<div class="client-card-item">
               <div class="client-info-side">
                 <div class="client-icon-box">${I.dl}</div>
-                <div>
+                <div style="min-width:0">
                   <div class="client-title-text">${esc(a.name)}</div>
                   <div class="client-subtitle-text">${esc(isFa ? a.subFa : a.subEn)}</div>
                 </div>
@@ -732,41 +732,48 @@ function renderPortalPage(opts: {
     )
     .join("");
 
+  const defaultDeskTab = hasVpn ? "links" : hasDns ? "dns" : "apps";
+  const showConfigs = on(s, "dsub_show_configs") && uniqueUris.length > 0;
+  const showQr = on(s, "dsub_show_qr");
+  const avatarSrc = s.dsub_logo_url || "/clivpn-mark.svg";
+
   return `<!doctype html>
 <html lang="${lang.code}" dir="${lang.dir}" data-theme="${esc(initTheme)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#090C11">
+<meta name="theme-color" content="${initTheme === "light" ? "#f2f6fc" : "#060911"}">
 <meta name="csrf" content="${csrfToken}">
 <title>${title} · ${esc(subName)}</title>
-<link rel="icon" href="/mark.svg">
+<link rel="icon" href="/clivpn-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/portal.css">
 </head>
-<body class="sub-body" data-labels="${esc(JSON.stringify(labels))}">
+<body class="sub-body" data-desk-tab="${esc(defaultDeskTab)}" data-mob-screen="dashboard" data-labels="${esc(JSON.stringify(labels))}">
+<canvas id="bg-grid" aria-hidden="true"></canvas>
 
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
-    <linearGradient id="tealWave" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#5EEAD4"/>
-      <stop offset="50%" stop-color="#2DD4BF"/>
-      <stop offset="100%" stop-color="#0F9E90"/>
+    <linearGradient id="clivpnWave" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00B4FF"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
     </linearGradient>
   </defs>
 </svg>
 
+<div class="sub-shell">
 <header class="sub-header">
   <div class="profile-container">
     <div class="profile-img-wrapper">
       <div class="profile-img ${stateCls}">
-        ${s.dsub_logo_url ? `<img src="${esc(s.dsub_logo_url)}" alt="">` : I.avatar}
+        <img src="${esc(avatarSrc)}" alt="${title}">
       </div>
       <span class="online-dot ${stateCls}"></span>
       <span class="online-status-text ${stateCls}">${esc(t[effectiveStatus] || effectiveStatus)}</span>
     </div>
     <div class="user-info">
       <div class="user-name">
-        <span class="wave-icon"><svg viewBox="0 0 24 24"><path d="M7 23h7.5c2.2 0 4-1.8 4-4v-7.5c0-.8-.7-1.5-1.5-1.5s-1.5.7-1.5 1.5V11h-.5V4.5c0-.8-.7-1.5-1.5-1.5S12 3.7 12 4.5V11h-.5V2.5c0-.8-.7-1.5-1.5-1.5S8.5 1.7 8.5 2.5V11h-.5V5.5c0-.8-.7-1.5-1.5-1.5S5 4.7 5 5.5v10.3c-.6-.7-1.5-1.1-2.4-.9-.9.2-1.5 1.1-1.4 2 .2 1.9 2 4.2 3.8 5.4C5.7 22.7 6.3 23 7 23z" fill="url(#tealWave)"/></svg></span>
+        <span class="wave-icon"><svg viewBox="0 0 24 24"><path d="M7 23h7.5c2.2 0 4-1.8 4-4v-7.5c0-.8-.7-1.5-1.5-1.5s-1.5.7-1.5 1.5V11h-.5V4.5c0-.8-.7-1.5-1.5-1.5S12 3.7 12 4.5V11h-.5V2.5c0-.8-.7-1.5-1.5-1.5S8.5 1.7 8.5 2.5V11h-.5V5.5c0-.8-.7-1.5-1.5-1.5S5 4.7 5 5.5v10.3c-.6-.7-1.5-1.1-2.4-.9-.9.2-1.5 1.1-1.4 2 .2 1.9 2 4.2 3.8 5.4C5.7 22.7 6.3 23 7 23z" fill="url(#clivpnWave)"/></svg></span>
         <span>${esc(t.greeting)}</span>
         <span class="username-text">${esc(subName)}</span>
       </div>
@@ -789,57 +796,80 @@ function renderPortalPage(opts: {
 </header>
 
 <main id="screen-dashboard" class="app-screen active-screen">
-  <section class="subscription-card${heroCls}">
-    <div class="status-right">
-      <div class="active-badge">
-        <span class="status-dot-ring">${isBad ? I.x : I.check}</span>
-        <span>${esc(t[effectiveStatus] || effectiveStatus)}</span>
+  <div class="sub-hero">
+    <section class="subscription-card${heroCls}">
+      <div class="status-right">
+        <div class="active-badge">
+          <span class="status-dot-ring">${isBad ? I.x : I.check}</span>
+          <span>${esc(t[effectiveStatus] || effectiveStatus)}</span>
+        </div>
+        <div class="days-left en-font">${heroMainHtml}</div>
+        <div class="expire-date">${esc(t.expires)} · ${esc(expiryText)}</div>
       </div>
-      <div class="days-left en-font">${heroMainHtml}</div>
-      <div class="expire-date">${esc(t.expires)} · ${esc(expiryText)}</div>
-    </div>
-    <div class="progress-circle" data-pct="${remainPct}" data-color="${ringColor}">
-      <div class="radar-sweep"></div>
-      <div class="progress-text">
-        <span class="percent en-font">${remainPct}%</span>
-        <span class="label">${esc(t.remaining)}</span>
+      <div class="progress-circle" data-pct="${remainPct}" data-color="${ringColor}">
+        <div class="radar-sweep"></div>
+        <div class="progress-text">
+          <span class="percent en-font">${remainPct}%</span>
+          <span class="label">${esc(t.remaining)}</span>
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="stats-card">
-    <div class="stat-item">
-      <div class="stat-header-row">
-        <span class="stat-icon-wrapper c-blue">${I.db}</span>
-        <span class="stat-title">${esc(t.totalVolume)}</span>
-      </div>
-      <div class="stat-value accent en-font ltr">${totalBytes ? formatBytesSmart(totalBytes, primaryUnit, lang.code) : esc(t.unlimited)}</div>
+    <div class="hero-stats-grid">
+      <section class="stats-card">
+        <div class="stat-item">
+          <div class="stat-header-row">
+            <span class="stat-icon-wrapper c-blue">${I.db}</span>
+            <span class="stat-title">${esc(t.totalVolume)}</span>
+          </div>
+          <div class="stat-value accent en-font ltr">${totalBytes ? formatBytesSmart(totalBytes, primaryUnit, lang.code) : esc(t.unlimited)}</div>
+        </div>
+        <div class="stat-divider"></div>
+        <div class="stat-item">
+          <div class="stat-header-row">
+            <span class="stat-icon-wrapper c-cyan">${I.pie}</span>
+            <span class="stat-title">${esc(t.totalUsage)}</span>
+          </div>
+          <div class="stat-value en-font ltr">${formatBytesSmart(usedBytes, primaryUnit, lang.code)}</div>
+        </div>
+        <div class="stat-divider"></div>
+        <div class="stat-item">
+          <div class="stat-header-row">
+            <span class="stat-icon-wrapper c-violet">${I.down}</span>
+            <span class="stat-title">${esc(t.downloadLabel)}</span>
+          </div>
+          <div class="stat-value en-font ltr">${formatBytesSmart(downBytes, primaryUnit, lang.code)}</div>
+        </div>
+        <div class="stat-divider"></div>
+        <div class="stat-item">
+          <div class="stat-header-row">
+            <span class="stat-icon-wrapper c-amber">${I.up}</span>
+            <span class="stat-title">${esc(t.upload)}</span>
+          </div>
+          <div class="stat-value en-font ltr">${formatBytesSmart(upBytes, primaryUnit, lang.code)}</div>
+        </div>
+      </section>
+
+      <section class="details-grid">
+        <div class="detail-card dup-used-tile">
+          <span class="label">${esc(t.totalUsage)}</span>
+          <span class="value en-font ltr">${formatBytesSmart(usedBytes, primaryUnit, lang.code)}</span>
+        </div>
+        <div class="detail-card dup-used-tile">
+          <span class="label">${esc(t.remaining)}</span>
+          <span class="value accent-value en-font ltr">${totalBytes ? remainPct + "%" : "∞"}</span>
+        </div>
+        <div class="detail-card">
+          <span class="label">${esc(t.remainingVolume)}</span>
+          <span class="value${isBad ? " alert-value" : ""}">${pooled ? (totalBytes ? `<span class="ltr">${fmt(remainBytes / primaryUnit)} GB</span>` : esc(t.unlimited)) : `${esc(t.remaining)} · ${totalBytes ? fmt(remainBytes / primaryUnit) + " GB" : esc(t.unlimited)}`}</span>
+        </div>
+        <div class="detail-card">
+          <span class="label">${esc(t.daysLeft)}</span>
+          <span class="value en-font">${daysLeft !== null ? `${daysLeft} ${esc(t.days)}` : "—"}</span>
+        </div>
+      </section>
     </div>
-    <div class="stat-divider"></div>
-    <div class="stat-item">
-      <div class="stat-header-row">
-        <span class="stat-icon-wrapper c-teal">${I.pie}</span>
-        <span class="stat-title">${esc(t.totalUsage)}</span>
-      </div>
-      <div class="stat-value en-font ltr">${formatBytesSmart(usedBytes, primaryUnit, lang.code)}</div>
-    </div>
-    <div class="stat-divider"></div>
-    <div class="stat-item">
-      <div class="stat-header-row">
-        <span class="stat-icon-wrapper c-blue">${I.down}</span>
-        <span class="stat-title">${esc(t.downloadLabel)}</span>
-      </div>
-      <div class="stat-value en-font ltr">${formatBytesSmart(downBytes, primaryUnit, lang.code)}</div>
-    </div>
-    <div class="stat-divider"></div>
-    <div class="stat-item">
-      <div class="stat-header-row">
-        <span class="stat-icon-wrapper c-amber">${I.up}</span>
-        <span class="stat-title">${esc(t.upload)}</span>
-      </div>
-      <div class="stat-value en-font ltr">${formatBytesSmart(upBytes, primaryUnit, lang.code)}</div>
-    </div>
-  </section>
+  </div>
 
   ${
     shared
@@ -865,25 +895,6 @@ function renderPortalPage(opts: {
     </div>
   </section>
 
-  <section class="details-grid">
-    <div class="detail-card">
-      <span class="label">${esc(t.totalUsage)}</span>
-      <span class="value en-font ltr">${formatBytesSmart(usedBytes, primaryUnit, lang.code)}</span>
-    </div>
-    <div class="detail-card">
-      <span class="label">${esc(t.remaining)}</span>
-      <span class="value accent-value en-font ltr">${totalBytes ? remainPct + "%" : "∞"}</span>
-    </div>
-    <div class="detail-card">
-      <span class="label">${esc(t.remainingVolume)}</span>
-      <span class="value${isBad ? " alert-value" : ""}">${pooled ? (totalBytes ? `<span class="ltr">${fmt(remainBytes / primaryUnit)} GB</span>` : esc(t.unlimited)) : `${esc(t.remaining)} · ${totalBytes ? fmt(remainBytes / primaryUnit) + " GB" : esc(t.unlimited)}`}</span>
-    </div>
-    <div class="detail-card">
-      <span class="label">${esc(t.daysLeft)}</span>
-      <span class="value en-font">${daysLeft !== null ? `${daysLeft} ${esc(t.days)}` : "—"}</span>
-    </div>
-  </section>
-
   <section class="actions-grid">
     ${
       subTrial
@@ -894,36 +905,59 @@ function renderPortalPage(opts: {
       ${I.link}<span class="action-label" id="lblCopySub">${esc(t.copySubLink)}</span>
     </button>
     ${
-      on(s, "dsub_show_qr")
+      showQr
         ? `<button type="button" class="action-card qr" data-qr data-qr-val="${esc(url)}">${I.qr}<span class="action-label">${esc(t.qrCodeLabel)}</span></button>`
         : `<button type="button" class="action-card qr" disabled>${I.qr}<span class="action-label">${esc(t.qrCodeLabel)}</span></button>`
     }
-    <button type="button" class="action-card config" id="btnToggleCfg"${on(s, "dsub_show_configs") && uniqueUris.length ? "" : " disabled"}>
+    <button type="button" class="action-card config" id="btnToggleCfg"${showConfigs ? "" : " disabled"}>
       ${I.cfg}<span class="action-label">${esc(t.copyConfig)}</span>
     </button>
   </section>
 
+  <nav class="desk-tabs" role="tablist" aria-label="${esc(t.dashboardTab)}">
+    ${hasVpn ? `<button type="button" class="desk-tab${defaultDeskTab === "links" ? " active" : ""}" data-desk-tab="links" role="tab">${I.link}<span>${esc(t.linksTab)}</span></button>` : ""}
+    ${hasDns ? `<button type="button" class="desk-tab${defaultDeskTab === "dns" ? " active" : ""}" data-desk-tab="dns" role="tab">${I.dns}<span>${esc(t.dnsTab)}</span></button>` : ""}
+    <button type="button" class="desk-tab${defaultDeskTab === "apps" ? " active" : ""}" data-desk-tab="apps" role="tab">${I.dl}<span>${esc(t.appsTab)}</span></button>
+    ${showConfigs ? `<button type="button" class="desk-tab" data-desk-tab="configs" role="tab">${I.cfg}<span>${esc(t.configs)}</span><span class="sub-tab-count en-font">${uniqueUris.length}</span></button>` : ""}
+  </nav>
+
   ${
-    on(s, "dsub_show_configs") && uniqueUris.length
+    hasVpn
+      ? `<section class="desk-links-panel" id="desk-panel-links">
+           <div class="ip-row-item">
+             <span class="sub-tag-pill en-font">SUB</span>
+             <div class="ip-meta-block">
+               <div class="ip-address-text">${esc(t.subscription)}</div>
+               <div class="ip-row-suburl en-font" title="${esc(url)}">${esc(url)}</div>
+             </div>
+             <div class="ip-row-btns">
+               <button type="button" class="ip-copy-btn" data-copy-val="${esc(url)}">${I.copy} ${esc(t.copy)}</button>
+               ${showQr ? `<button type="button" class="ip-copy-btn icon-only" data-qr-val="${esc(url)}" aria-label="QR">${I.qr}</button>` : ""}
+             </div>
+           </div>
+           ${
+             showQr
+               ? `<div class="sub-qr-card">
+                    <div class="sub-qr-code" id="inlineSubQr" data-qr-val="${esc(url)}" aria-label="QR Code"></div>
+                    <div class="sub-qr-body">
+                      <div class="sub-qr-title">${esc(t.scanTitle)}</div>
+                      <div class="sub-qr-hint">${esc(t.scanHint)}</div>
+                    </div>
+                  </div>`
+               : ""
+           }
+         </section>`
+      : ""
+  }
+
+  ${
+    showConfigs
       ? `<div class="action-dropdown-container" id="cfgDropdown">
            <div class="action-dropdown-menu">
              <button type="button" class="copy-all-btn" data-copy-all="${esc(uniqueUris.join("\n"))}">${I.copy}<span>${esc(t.copyAll)} (${uniqueUris.length})</span></button>
              ${cfgRowsHtml}
            </div>
          </div>`
-      : ""
-  }
-
-  ${
-    faqItems.length
-      ? `<div class="section-title">${esc(t.faq)}</div>
-         <div class="faq-card">${faqItems.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("")}</div>`
-      : ""
-  }
-
-  ${
-    s.dsub_footer_text
-      ? `<footer class="sub-footer"><span>${esc(s.dsub_footer_text)}</span><a href="${esc(support)}">${esc(t.support)}</a></footer>`
       : ""
   }
 </main>
@@ -966,6 +1000,24 @@ ${
   ${appsPanels}
 </section>
 
+${
+  faqItems.length
+    ? `<div class="faq-card"><div class="section-title" style="margin-top:4px">${esc(t.faq)}</div>${faqItems.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join("")}</div>`
+    : ""
+}
+
+<footer class="sub-footer">
+  <div class="footer-brand">
+    <span class="clivpn-logo-badge"><img src="/clivpn-logo.jpg" alt="Clivpn" class="clivpn-logo"></span>
+    <span>${esc(s.dsub_footer_text || s.dsub_brand || s.store_name)}</span>
+  </div>
+  <div class="footer-links">
+    ${subTrial ? "" : `<a href="${esc(renew)}">${I.renew}<span>${esc(t.renewSub)}</span></a>`}
+    <a href="${esc(support)}">${I.send}<span>${esc(t.support)}</span></a>
+  </div>
+</footer>
+</div>
+
 <nav class="bottom-nav">
   <button type="button" class="nav-item active" data-screen="dashboard">${I.home}<span>${esc(t.dashboardTab)}</span></button>
   ${hasDns ? `<button type="button" class="nav-item" data-screen="dns">${I.dns}<span>${esc(t.dnsTab)}</span></button>` : ""}
@@ -979,6 +1031,7 @@ ${
 </dialog>
 <output role="status" hidden></output>
 <script type="module" src="/portal.js"></script>
+<script src="/bg-grid.js" defer></script>
 </body>
 </html>`;
 }

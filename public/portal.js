@@ -10,23 +10,36 @@ function toast(s) {
   toastTimer = setTimeout(() => (out.hidden = true), 3200);
 }
 
-// Apply circular conic-gradient progress ring (CSP-safe)
+// Apply circular conic-gradient progress ring with Clivpn brand sweep (CSP-safe)
 document.querySelectorAll(".progress-circle[data-pct]").forEach((ring) => {
   const pct = Math.max(0, Math.min(100, Number(ring.dataset.pct || 0)));
-  const color = ring.dataset.color || "#2DD4BF";
-  ring.style.background = `conic-gradient(${color} 0% ${pct}%, rgba(255, 255, 255, 0.08) ${pct}% 100%)`;
+  const color = ring.dataset.color || "brand";
+  if (color === "brand") {
+    const mid = (pct * 0.52).toFixed(1);
+    ring.style.background = `conic-gradient(#00B4FF 0%, #2563EB ${mid}%, #7C3AED ${pct}%, var(--ring-track) ${pct}% 100%)`;
+  } else {
+    ring.style.background = `conic-gradient(${color} 0% ${pct}%, var(--ring-track) ${pct}% 100%)`;
+  }
 });
 
-// Theme toggle (persisted)
+// Theme toggle (persisted + syncs kinetic canvas palette)
+const themeMeta = document.querySelector('meta[name="theme-color"]');
+const applyTheme = (theme) => {
+  document.documentElement.dataset.theme = theme;
+  if (themeMeta) {
+    themeMeta.setAttribute("content", theme === "light" ? "#f2f6fc" : "#060911");
+  }
+  window.SUB_BG_SYNC?.();
+};
 const savedTheme = localStorage.getItem("sub-theme");
 if (savedTheme === "light" || savedTheme === "dark") {
-  document.documentElement.dataset.theme = savedTheme;
+  applyTheme(savedTheme);
 }
 document.querySelector("#themeBtn")?.addEventListener("click", () => {
   const next =
     document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  document.documentElement.dataset.theme = next;
   localStorage.setItem("sub-theme", next);
+  applyTheme(next);
 });
 
 // Language dropdown
@@ -37,6 +50,27 @@ langBtn?.addEventListener("click", (e) => {
   langMenu?.classList.toggle("show");
 });
 document.addEventListener("click", () => langMenu?.classList.remove("show"));
+
+async function makeQrSvg(value, cellSize = 5) {
+  const { default: qr } = await import("/qr.js");
+  qr.stringToBytes = (s) => Array.from(new TextEncoder().encode(s));
+  const q = qr(0, "M");
+  q.addData(value);
+  q.make();
+  return q.createSvgTag({ cellSize, scalable: true });
+}
+
+// Render desktop inline QR card automatically (3x-ui SubLinksTab pattern)
+const inlineQr = document.querySelector("#inlineSubQr[data-qr-val]");
+if (inlineQr) {
+  makeQrSvg(inlineQr.dataset.qrVal || "", 4)
+    .then((svg) => {
+      inlineQr.innerHTML = svg;
+    })
+    .catch(() => {
+      inlineQr.textContent = "QR";
+    });
+}
 
 async function copyText(text, btn) {
   try {
@@ -56,9 +90,14 @@ async function copyText(text, btn) {
     if (btn) {
       const prev = btn.innerHTML;
       btn.classList.add("copied");
-      const labelNode = btn.querySelector(".action-label");
-      if (labelNode) labelNode.textContent = labels.copiedShort || labels.copied || "OK";
-      else btn.textContent = "✓ " + (labels.copiedShort || labels.copied || "OK");
+      if (!btn.classList.contains("icon-only")) {
+        const labelNode = btn.querySelector(".action-label");
+        if (labelNode)
+          labelNode.textContent = labels.copiedShort || labels.copied || "OK";
+        else
+          btn.textContent =
+            "✓ " + (labels.copiedShort || labels.copied || "OK");
+      }
       setTimeout(() => {
         btn.innerHTML = prev;
         btn.classList.remove("copied");
@@ -73,24 +112,18 @@ async function copyText(text, btn) {
 
 async function openQr(value) {
   try {
-    const { default: qr } = await import("/qr.js");
-    qr.stringToBytes = (s) => Array.from(new TextEncoder().encode(s));
-    const q = qr(0, "M");
-    q.addData(value);
-    q.make();
-    document.querySelector("#qr").innerHTML = q.createSvgTag({
-      cellSize: 5,
-      scalable: true,
-    });
+    const svg = await makeQrSvg(value, 5);
+    const holder = document.querySelector("#qr");
+    if (holder) holder.innerHTML = svg;
     const cap = document.querySelector("#qrCaption");
     if (cap) cap.textContent = value;
-    document.querySelector("dialog").showModal();
+    document.querySelector("dialog")?.showModal();
   } catch {
     toast(labels.error || "Error");
   }
 }
 
-// Copy subscription link action card
+// Copy subscription link action card (mobile)
 document.querySelector("#btnCopySub")?.addEventListener("click", async (e) => {
   const btn = e.currentTarget;
   if (await copyText(btn.dataset.subUrl || location.href, btn)) {
@@ -98,16 +131,27 @@ document.querySelector("#btnCopySub")?.addEventListener("click", async (e) => {
   }
 });
 
-// Toggle expandable configs list
+// Toggle expandable configs list (mobile)
 document.querySelector("#btnToggleCfg")?.addEventListener("click", () => {
   document.querySelector("#cfgDropdown")?.classList.toggle("show");
 });
 
-// Click delegation: bottom nav, OS tabs, copy, copy-all, QR
+// Click delegation: mobile bottom nav, desktop tabs, OS tabs, copy, copy-all, QR
 document.addEventListener("click", async (e) => {
+  const deskTab = e.target.closest("[data-desk-tab]");
+  if (deskTab && deskTab.classList.contains("desk-tab")) {
+    const target = deskTab.dataset.deskTab;
+    document.body.dataset.deskTab = target;
+    document.querySelectorAll(".desk-tab").forEach((t) =>
+      t.classList.toggle("active", t === deskTab),
+    );
+    return;
+  }
+
   const nav = e.target.closest("[data-screen]");
   if (nav) {
     const target = nav.dataset.screen;
+    document.body.dataset.mobScreen = target;
     document.querySelectorAll(".app-screen").forEach((scr) =>
       scr.classList.toggle("active-screen", scr.id === "screen-" + target),
     );

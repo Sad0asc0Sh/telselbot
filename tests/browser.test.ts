@@ -45,10 +45,13 @@ it.skipIf(!existsSync(browserPath))(
             "app.js",
             "portal.js",
             "portal.css",
+            "bg-grid.js",
             "style.css",
             "fa.woff2",
             "latin.woff2",
             "mark.svg",
+            "clivpn-mark.svg",
+            "clivpn-logo.jpg",
           ].includes(file)
         )
           return route.fulfill({
@@ -128,10 +131,29 @@ it.skipIf(!existsSync(browserPath))(
       ).toBe(true);
       if (process.env.SCREENSHOTS) {
         mkdirSync(".local", { recursive: true });
-        await p.screenshot({ path: ".local/portal.png", fullPage: true });
+        await p.evaluate("window.scrollTo(0, 0)");
+        await p.waitForTimeout(250);
+        await p.screenshot({ path: ".local/portal-mobile.png", fullPage: true });
+      }
+      await p.setViewportSize({ width: 1280, height: 800 });
+      await p.evaluate("window.scrollTo(0, 0)");
+      await p.waitForTimeout(350);
+      expect(
+        await p
+          .locator("html")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+      if (process.env.SCREENSHOTS) {
+        await p.screenshot({ path: ".local/portal-desktop.png", fullPage: true });
+        await p.click("#themeBtn");
+        await p.waitForTimeout(250);
+        await p.screenshot({
+          path: ".local/portal-desktop-light.png",
+          fullPage: true,
+        });
+        await p.click("#themeBtn");
       }
       await p.evaluate(() => sessionStorage.clear());
-      await p.setViewportSize({ width: 1280, height: 800 });
       await p.goto(e.PUBLIC_URL + "/admin");
       await p.fill("[name=password]", e.ADMIN_PASSWORD);
       await p.click("[type=submit]");

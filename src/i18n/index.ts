@@ -497,6 +497,10 @@ const text: Record<string, [string, string]> = {
   dnsStep1: ["VPN را روی این دستگاه خاموش کنید.", "Turn off any active VPN on this device."],
   dnsStep2: ["دکمه ثبت آی‌پی را بزنید تا دسترسی فعال شود.", "Tap Register IP to authorize this network."],
   dnsStep3: ["یکی از نشانی‌های DNS / DoH زیر را در تنظیمات دستگاه وارد کنید.", "Set one of the DNS / DoH endpoints below in your device settings."],
+  scanTitle: ["اسکن برای اتصال سریع", "Scan to import"],
+  scanHint: ["دوربین یا برنامهٔ VPN را به سمت کد QR بگیرید تا لینک اشتراک به‌صورت خودکار اضافه شود.", "Point your camera or VPN client at the QR code to import the subscription link."],
+  openRaw: ["باز کردن لینک خام", "Open raw link"],
+  linksTab: ["لینک اشتراک", "Subscription"],
 };
 for (const f of fields) text["setting." + f.key] = [f.fa, f.en];
 export const dict = (lang: string) =>
