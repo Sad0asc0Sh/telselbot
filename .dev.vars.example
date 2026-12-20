@@ -1,0 +1,8 @@
+BOT_TOKEN=""
+OWNER_ID=""
+WEBHOOK_SECRET=""
+ADMIN_PASSWORD=""
+ENCRYPTION_KEY=""
+PUBLIC_URL="https://your-worker.your-subdomain.workers.dev"
+BOT_USERNAME=""
+BACKUP_CHAT_ID=""

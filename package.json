@@ -1,0 +1,32 @@
+{
+  "name": "telselbot",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "check": "tsc --noEmit && tsc --project tsconfig.tests.json --noEmit && node --check public/app.js && node --check public/portal.js",
+    "test": "vitest run",
+    "deploy": "wrangler deploy",
+    "dry-run": "wrangler deploy --dry-run",
+    "migrate": "wrangler d1 migrations apply DB --local",
+    "format": "prettier --write src tests public/app.js public/portal.js public/style.css public/*.html"
+  },
+  "dependencies": {
+    "hono": "^5.0.3"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@fontsource-variable/vazirmatn": "^5.3.1",
+    "@types/node": "^26.0.0",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.6.0",
+    "qrcode-generator": "^2.0.4",
+    "typescript": "^6.0.0",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.176.0"
+  }
+}

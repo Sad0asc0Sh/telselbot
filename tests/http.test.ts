@@ -1,0 +1,154 @@
+import { afterEach, it, expect, vi } from "vitest";
+import { env } from "./env";
+import { panels, seed } from "./panels";
+import { app } from "../src";
+import { adjust } from "../src/financial";
+import { checkout } from "../src/payments";
+import { service, links } from "../src/payments/fulfill";
+import { hex, hmac, rows, type Env } from "../src/core";
+import { initData } from "../src/auth";
+import { adminWrite } from "../src/services/admin";
+afterEach(() => vi.unstubAllGlobals());
+function http(e: Env) {
+  const tasks: Promise<unknown>[] = [];
+  return {
+    tasks,
+    req: (path: string, init: RequestInit = {}) =>
+      app.fetch(new Request(e.PUBLIC_URL + path, init), e, {
+        waitUntil: (p: Promise<unknown>) => tasks.push(p),
+      } as unknown as ExecutionContext),
+  };
+}
+async function fixture(bundle = true) {
+  const e = env(),
+    mock = panels();
+  await seed(e, bundle);
+  await adjust(e, 1, 1000, "seed");
+  const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "new" });
+  const path = "/s/" + (await service(e, o.id)).sub_token;
+  return { e, mock, path, o, ...http(e) };
+}
+it("serves HTML, raw VPN app headers and registers only trusted CF-Connecting-IP on same origin", async () => {
+  const { e, req, path, mock } = await fixture();
+  const page = await req(path, {
+    headers: { accept: "text/html", "user-agent": "Mozilla/5.0 AppleWebKit" },
+  });
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  expect(html).toContain('dir="rtl"');
+  expect(html).toContain("vless://test");
+  expect(html).toContain("https://resolver.example:2053/resolve");
+  expect(html).not.toContain("apikey");
+  expect(html).not.toContain("dns.example/secret");
+  const raw = await req(path, {
+    headers: { "User-Agent": "v2rayNG", Accept: "text/html" },
+  });
+  expect(raw.headers.get("subscription-userinfo")).toBe(
+    "upload=4; download=6; total=20; expire=2000000000",
+  );
+  expect(raw.headers.get("profile-title")).toMatch(/^base64:/);
+  expect(raw.headers.get("profile-web-page-url")).toBe(e.PUBLIC_URL + path);
+  expect(atob(await raw.text())).toContain("vless://");
+  const csrf = html.match(/name="csrf" content="([^"]+)"/)![1];
+  const post = (origin: string, ip?: string) =>
+    req(path + "/dns-ip", {
+      method: "POST",
+      headers: {
+        origin,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrf,
+        "CF-Connecting-IP": "198.51.100.7",
+      },
+      body: JSON.stringify({ link_id: 1, ip }),
+    });
+  expect((await post("https://bad.example")).status).toBe(403);
+  expect((await post(e.PUBLIC_URL, "1.1.1.1")).status).toBe(403);
+  expect((await post(e.PUBLIC_URL)).status).toBe(200);
+  expect(mock.clients[0].ips).toEqual(["198.51.100.7"]);
+  expect((await post(e.PUBLIC_URL)).status).toBe(200);
+  expect(mock.clients.length).toBe(1);
+});
+it("returns plain DNS without disabled listeners and provisions nothing before activation", async () => {
+  const { req, path, e, o, mock } = await fixture(false);
+  expect((await links(e, o.id))[0].status).toBe("pending_ip");
+  const body = await (await req(path.replace("/s/", "/sub/smart/"))).text();
+  expect(body).toContain("DNS IPv4");
+  expect(body).not.toContain("DoT");
+  expect(mock.clients).toHaveLength(0);
+});
+it("rejects missing secrets and deduplicates concurrent Telegram updates in D1", async () => {
+  const e = env(),
+    { calls } = panels(),
+    { req, tasks } = http(e);
+  const post = (secret: string) =>
+    req("/webhook/telegram", {
+      method: "POST",
+      headers: { "X-Telegram-Bot-Api-Secret-Token": secret },
+      body: JSON.stringify({
+        update_id: 12,
+        message: { from: { id: 2 }, chat: { id: 2 }, text: "/start" },
+      }),
+    });
+  expect((await post("")).status).toBe(403);
+  await Promise.all([post(e.WEBHOOK_SECRET), post(e.WEBHOOK_SECRET)]);
+  await Promise.all(tasks);
+  expect(calls.filter((x) => x.path.endsWith("sendMessage"))).toHaveLength(1);
+  expect(await rows(e, "SELECT * FROM users")).toHaveLength(1);
+});
+it("checks signed and fresh Telegram Mini App data", async () => {
+  const e = env(),
+    date = Math.floor(Date.now() / 1000);
+  const raw = async (time: number) => {
+    const user = JSON.stringify({ id: 10, first_name: "Ali" });
+    const hash = hex(
+      await hmac(
+        await hmac("WebAppData", e.BOT_TOKEN),
+        "auth_date=" + time + "\nuser=" + user,
+      ),
+    );
+    return new URLSearchParams({
+      hash,
+      user,
+      auth_date: String(time),
+    }).toString();
+  };
+  expect((await initData(e, await raw(date))).id).toBe(10);
+  await expect(
+    initData(e, (await raw(date)).replace("Ali", "Bob")),
+  ).rejects.toThrow();
+  await expect(initData(e, await raw(date - 4000))).rejects.toThrow();
+});
+it("requires an admin cookie and CSRF for writes, creates a plan via validated live targets", async () => {
+  const e = env(),
+    { req } = http(e);
+  panels();
+  await seed(e);
+  expect((await req("/api/admin/settings")).status).toBe(401);
+  const r = await req("/api/admin/login", {
+    method: "POST",
+    body: JSON.stringify({ password: e.ADMIN_PASSWORD }),
+    headers: { origin: e.PUBLIC_URL },
+  });
+  const cookie = r.headers.get("Set-Cookie")!.split(";")[0],
+    { csrf } = await r.json<{ csrf: string }>();
+  const post = (csrf: string) =>
+    req("/api/admin/categories", {
+      method: "POST",
+      body: JSON.stringify({ name: "new" }),
+      headers: { cookie, Origin: e.PUBLIC_URL, "X-CSRF-Token": csrf },
+    });
+  expect((await post("")).status).toBe(403);
+  expect((await post(csrf)).status).toBe(200);
+  const out = await adminWrite(e, "plans", {
+    category_id: 1,
+    name: "A",
+    price: 500,
+    duration_days: 10,
+    volume_gb: 4,
+    targets: [
+      { panel_id: 1, group_ids: [2] },
+      { panel_id: 2, inbound_ids: [2] },
+    ],
+  });
+  expect(out).toEqual({ id: 2 });
+});

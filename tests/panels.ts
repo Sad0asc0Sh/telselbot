@@ -1,0 +1,148 @@
+import { vi } from "vitest";
+import { run, seal, user, encode, encoder, type Env } from "../src/core";
+export async function seed(e: Env, bundle = true) {
+  await user(e, 1, "Ali");
+  for (const [id, kind, base] of [
+    [1, "dn3-ui", "https://dns.example/secret"],
+    [2, "3x-ui", "https://vpn.example/x"],
+  ] as const) {
+    await run(
+      e,
+      "INSERT INTO panels(id,kind,name,base_url,sub_base_url,token) VALUES(?,?,?,?,'https://sub.example/sub',?)",
+      id,
+      kind,
+      kind,
+      base,
+      await seal(e, "apikey", "panel:" + base),
+    );
+  }
+  await run(e, "INSERT INTO categories(name) VALUES('cat')");
+  await run(
+    e,
+    "INSERT INTO plans(category_id,name,price,volume_gb,duration_days) VALUES(1,'Plus',100,20,30)",
+  );
+  await run(
+    e,
+    "INSERT INTO plan_targets(plan_id,panel_id,group_ids) VALUES(1,1,'[2]')",
+  );
+  if (bundle)
+    await run(
+      e,
+      "INSERT INTO plan_targets(plan_id,panel_id,inbound_ids) VALUES(1,2,'[2,3]')",
+    );
+}
+export const dnsClient = {
+  id: 12,
+  ips: ["192.0.2.1"],
+  enabled: true,
+  name: "d",
+  limit_gb: 10,
+  used_bytes: 1230000000,
+  speed_mbps: 3,
+  groups: [2],
+  all_groups: false,
+  expires: "2035-01-01",
+  reset: "never" as const,
+  blocked: false,
+  throttled: false,
+};
+export const vpnClient = {
+  email: "a",
+  totalGB: 10 * 1024 ** 3,
+  expiryTime: -86400000,
+  id: 123,
+  uuid: "abc",
+};
+export function panels() {
+  const calls: {
+    method: string;
+    path: string;
+    body: any;
+    token: string | null;
+  }[] = [];
+  let clients: any[] = [];
+  let vpn = { ...vpnClient };
+  const api = vi.fn(async (input: string, options: RequestInit = {}) => {
+    const url = new URL(input),
+      path = url.pathname.replace(/^.*\/(api\/v1|panel\/api)/, ""),
+      method = options.method || "GET";
+    const body =
+      typeof options.body === "string"
+        ? JSON.parse(options.body)
+        : options.body;
+    calls.push({
+      path,
+      method,
+      body,
+      token: new Headers(options.headers).get("authorization"),
+    });
+    if (url.host === "sub.example")
+      return new Response(
+        encode(encoder.encode("vless://test@example.org:443#node")),
+        {
+          headers: {
+            "subscription-userinfo":
+              "upload=4; download=6; total=20; expire=2000000000",
+          },
+        },
+      );
+    if (url.host === "api.telegram.org")
+      return Response.json({ ok: true, result: {} });
+    if (url.host === "vpn.example") {
+      if (path === "/clients/add") vpn = { ...vpn, ...body.client };
+      if (path.includes("/clients/update/")) Object.assign(vpn, body);
+      return Response.json({
+        success: true,
+        obj:
+          path === "/clients/get/a"
+            ? { client: vpn }
+            : path.includes("/clients/get/")
+              ? { client: vpn }
+              : path.includes("traffic/")
+                ? {
+                    up: 2 * 1024 ** 3,
+                    down: 1 * 1024 ** 3,
+                    total: vpn.totalGB,
+                    expiryTime: vpn.expiryTime,
+                  }
+                : path.endsWith("/list")
+                  ? [{ id: 2 }, { id: 3 }]
+                  : null,
+      });
+    }
+    if (path === "/settings")
+      return Response.json({
+        general: { domain: "resolver.example", port: 2053, whitelist: true },
+        server_ip: "203.0.113.2",
+        dns: {
+          listeners: [
+            { proto: "udp", enabled: true, port: 53 },
+            { proto: "doh", enabled: true, port: 0, path: "/resolve" },
+            { proto: "dot", enabled: false, port: 853 },
+          ],
+        },
+      });
+    if (path === "/groups")
+      return Response.json([{ id: 2, name: "Media", enabled: true }]);
+    if (path === "/clients" && method === "GET") return Response.json(clients);
+    if (path === "/clients" && method === "POST") {
+      const c = {
+        ...dnsClient,
+        ...body,
+        id: clients.length + 100,
+        used_bytes: 0,
+      };
+      clients.push(c);
+      return Response.json(c);
+    }
+    const id = Number(path.split("/")[2]),
+      c = clients.find((x) => x.id === id);
+    if (!c) return Response.json({}, { status: 404 });
+    if (method === "PUT" || method === "PATCH") Object.assign(c, body);
+    if (method === "DELETE") clients.splice(clients.indexOf(c), 1);
+    if (path.endsWith("/reset")) c.used_bytes = 0;
+    return Response.json(c);
+  });
+  vi.stubGlobal("fetch", api);
+  return { calls, clients, api };
+}

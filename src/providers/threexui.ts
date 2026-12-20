@@ -1,0 +1,229 @@
+import { check, DAY, https, random } from "../core";
+import {
+  Http,
+  missingRoute,
+  newLimit,
+  PanelError,
+  type Renewal,
+  type Quota,
+  type PanelProvider,
+} from "./types";
+export const GiB = 1024 ** 3;
+export interface Inbound {
+  id: number;
+  remark: string;
+  protocol: string;
+  enable: boolean;
+  settings?: string | { clients?: Client[] };
+}
+interface Client {
+  email: string;
+  id: string | number;
+  uuid?: string;
+  subId: string;
+  totalGB: number;
+  expiryTime: number;
+  enable: boolean;
+}
+export interface Traffic {
+  up: number;
+  down: number;
+  total: number;
+  expiryTime: number;
+  enable?: boolean;
+}
+interface Result<T> {
+  success: boolean;
+  obj: T;
+}
+type Create = {
+  email: string;
+  days: number;
+  gb: number;
+  inboundIds: number[];
+  firstUse?: boolean;
+  subId?: string;
+  expiresAt?: number;
+};
+const segment = encodeURIComponent;
+export class ThreeXUI
+  extends Http
+  implements PanelProvider<Create, Client, { client: Client; url: string }>
+{
+  readonly kind = "3x-ui";
+  constructor(
+    url: string,
+    token: string,
+    private subBase: string,
+  ) {
+    super(url, token, "/panel/api");
+  }
+  private async api<T>(path: string, method = "GET", data?: object) {
+    const r = await this.json<Result<T>>(path, method, data);
+    if (r.success !== true) throw new PanelError(200);
+    return r.obj;
+  }
+  subscriptionUrl(id: string) {
+    return https(this.subBase) + "/" + segment(id);
+  }
+  listInbounds() {
+    return this.api<Inbound[]>("/inbounds/list");
+  }
+  async testConnection() {
+    return Array.isArray(await this.listInbounds());
+  }
+  async createClient(p: Create) {
+    check(
+      p.inboundIds.length &&
+        p.inboundIds.every((i) => Number.isInteger(i) && i > 0) &&
+        p.days >= 0 &&
+        p.gb >= 0,
+    );
+    const id = crypto.randomUUID(),
+      subId = p.subId || random(16);
+    const expiryTime =
+      p.expiresAt ??
+      (p.days ? (p.firstUse ? -p.days * DAY : Date.now() + p.days * DAY) : 0);
+    const client = {
+      id,
+      password: id,
+      email: p.email,
+      enable: true,
+      subId,
+      expiryTime,
+      totalGB: Math.round(p.gb * GiB),
+      limitIp: 0,
+      tgId: 0,
+    };
+    await this.api("/clients/add", "POST", {
+      inboundIds: p.inboundIds,
+      client,
+    });
+    return { client, url: this.subscriptionUrl(subId) };
+  }
+  async getClient(email: string) {
+    try {
+      const data = await this.api<
+        { client: Client; inboundIds: number[] } | Client
+      >("/clients/get/" + segment(email));
+      const client = "client" in data ? data.client : data;
+      check(client?.email === email, "upstream");
+      return {
+        ...client,
+        inboundIds: "client" in data ? data.inboundIds : undefined,
+      };
+    } catch (err) {
+      if (!missingRoute(err)) throw err;
+      for (const entry of await this.listInbounds()) {
+        const s =
+          typeof entry.settings === "string"
+            ? JSON.parse(entry.settings)
+            : entry.settings;
+        const c: Client | undefined = s?.clients?.find(
+          (x: Client) => x.email === email,
+        );
+        if (c) return { ...c, inboundIds: undefined };
+      }
+      throw new PanelError(404);
+    }
+  }
+  async recoverCreate(email: string, subId: string, ids: number[]) {
+    const found = await this.getClient(email).catch((err) => {
+      if (err instanceof PanelError && [404, 200].includes(err.http))
+        return null;
+      throw err;
+    });
+    if (!found) return false;
+    check(found.subId === subId, "conflict");
+    if (found.inboundIds) {
+      const missing = ids.filter((id) => !found.inboundIds?.includes(id));
+      if (missing.length)
+        await this.api("/clients/" + segment(email) + "/attach", "POST", {
+          inboundIds: missing,
+        });
+    }
+    return true;
+  }
+  async getClientTraffic(email: string) {
+    const t = await this.api<Traffic>("/clients/traffic/" + segment(email));
+    check(t && Number.isFinite(t.up + t.down), "upstream");
+    return t;
+  }
+  async getOnlineClients() {
+    try {
+      return await this.api<string[]>("/clients/onlines", "POST");
+    } catch (err) {
+      if (!missingRoute(err)) throw err;
+      return this.api<string[]>("/inbounds/onlines", "POST");
+    }
+  }
+  async prepareRenewal(email: string, r: Renewal) {
+    const c = await this.getClient(email);
+    const usage =
+      r.resetUsage && r.preserveRemaining
+        ? await this.getClientTraffic(email)
+        : null;
+    const end = Number(c.expiryTime) || 0;
+    const expiresAt = !r.days
+      ? end
+      : end < 0
+        ? end - r.days * DAY
+        : Math.max(Date.now(), end) + r.days * DAY;
+    return {
+      expiresAt,
+      bytes: newLimit(
+        c.totalGB || 0,
+        usage ? usage.up + usage.down : 0,
+        r,
+        GiB,
+      ),
+    };
+  }
+  async applyRenewal(email: string, q: Quota) {
+    await this.api("/clients/update/" + segment(email), "POST", {
+      email,
+      expiryTime: q.expiresAt,
+      totalGB: q.bytes,
+      enable: true,
+    });
+  }
+  async resetUsage(email: string, inbounds: number[]) {
+    try {
+      await this.api("/clients/resetTraffic/" + segment(email), "POST");
+    } catch (err) {
+      if (!missingRoute(err)) throw err;
+      check(inbounds.length && inbounds.length <= 8);
+      await Promise.all(
+        inbounds.map((i) =>
+          this.api(
+            `/inbounds/${i}/resetClientTraffic/${segment(email)}`,
+            "POST",
+          ),
+        ),
+      );
+    }
+  }
+  async renew(email: string, r: Renewal, ids: number[]) {
+    const q = await this.prepareRenewal(email, r);
+    await this.applyRenewal(email, q);
+    if (r.resetUsage) await this.resetUsage(email, ids);
+    return q;
+  }
+  async setEnabled(email: string, enable: boolean) {
+    await this.api("/clients/update/" + segment(email), "POST", {
+      email,
+      enable,
+    });
+  }
+  async deleteClient(email: string) {
+    await this.api("/clients/del/" + segment(email), "POST");
+  }
+  downloadBackup() {
+    return this.send("/server/getDb");
+  }
+  async restoreBackup(file: Blob) {
+    const data = new FormData();
+    data.append("db", file, "x-ui.db");
+    await this.api("/server/importDB", "POST", data);
+  }
+}
