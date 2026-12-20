@@ -11,8 +11,9 @@ import {
 } from "../core";
 import { on, settings, type Settings } from "../config/settings-schema";
 import { provider } from "../providers";
-import { send } from "../telegram/api";
+import { btn, escHtml, send, urlBtn } from "../telegram/api";
 import { locale } from "../i18n";
+import { toJalali } from "../utils/jalali";
 import { refreshStatus } from "./dns";
 import { meterUpdate } from "./quota";
 import { sendBackup } from "./backup";
@@ -206,10 +207,25 @@ async function reminders(e: Env, s: Settings, now: number) {
   await Promise.allSettled(
     list.map(async (l) => {
       const { t } = await locale(e, l.lang);
+      const left = Math.max(0, Math.ceil((l.expires_at - now) / DAY));
+      const url = base(e) + "/s/" + l.sub_token;
+      const msg = [
+        `⏰ <b>${escHtml(t.reminder)}</b>`,
+        "┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
+        `📅 ${escHtml(t.expires)}: <b>${toJalali(l.expires_at)}</b>`,
+        `⏳ ${escHtml(t.daysLeft)}: <b>${left}</b>`,
+        `🔗 <code>${escHtml(url)}</code>`,
+      ].join("\n");
       await send(
         e,
         l.telegram_id,
-        t.reminder + "\n" + base(e) + "/s/" + l.sub_token,
+        msg,
+        [
+          [btn("🔄 " + t.renew, "renew:" + l.subscription_id, "primary")],
+          [urlBtn("🌐 " + t.subscription, url + "?view=page")],
+        ],
+        undefined,
+        { parse_mode: "HTML" },
       );
       await run(
         e,

@@ -16,8 +16,9 @@ import { settings, on, type Settings } from "../config/settings-schema";
 import { getOrder, orderByKey, place, settle, type Order } from "../financial";
 import { finalizePaidOrder, service, links, type Snapshot } from "./fulfill";
 import { httpGateway } from "./gateway";
-import { btn, send } from "../telegram/api";
+import { btn, escHtml, send } from "../telegram/api";
 import { locale } from "../i18n";
+import { formatCardNumber } from "../utils/jalali";
 export interface Intent {
   plan?: number;
   subscription?: string;
@@ -171,6 +172,7 @@ export async function receipt(
   id: string,
   text: string,
   photo?: string,
+  notifyOwner = true,
 ) {
   check(text.trim() || photo);
   const o = await one<Order>(
@@ -183,19 +185,39 @@ export async function receipt(
     uid,
   );
   check(o, "busy", 409);
-  const owner = await one<{ lang: string }>(
-    e,
-    "SELECT lang FROM users WHERE telegram_id=?",
-    Number(e.OWNER_ID),
-  );
-  const { t } = await locale(e, owner?.lang);
-  await send(
-    e,
-    e.OWNER_ID,
-    `${t.order} ${id}\n${uid} · ${o.amount} ${t.toman}\n${text.slice(0, 750)}`,
-    [[btn(t.approve, "approve:" + id), btn(t.reject, "reject:" + id)]],
-    photo,
-  ).catch(() => audit(e, "telegram", "receipt-notification-failed:" + id));
+  if (notifyOwner) {
+    const owner = await one<{ lang: string }>(
+      e,
+      "SELECT lang FROM users WHERE telegram_id=?",
+      Number(e.OWNER_ID),
+    );
+    const { t } = await locale(e, owner?.lang);
+    const caption = [
+      `💳 <b>${escHtml(t.review)}</b>`,
+      "┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
+      `🆔 ${escHtml(t.order)}: <code>${escHtml(id)}</code>`,
+      `👤 ${escHtml(t.user)}: <code>${uid}</code>`,
+      `💰 ${o.amount.toLocaleString(owner?.lang || "fa")} ${escHtml(t.toman)}`,
+      ...(text.trim() ? ["", escHtml(text.slice(0, 750))] : []),
+    ].join("\n");
+    await send(
+      e,
+      e.OWNER_ID,
+      caption,
+      [
+        [
+          btn("✅ " + t.approve, "approve:" + id, "success"),
+          btn("❌ " + t.reject, "reject:" + id, "danger"),
+        ],
+        [
+          btn("👤 " + t.user, "usr:" + uid),
+          btn("🚫 " + t.ban, "ban:" + uid + ":1", "danger"),
+        ],
+      ],
+      photo,
+      { parse_mode: "HTML" },
+    ).catch(() => audit(e, "telegram", "receipt-notification-failed:" + id));
+  }
   return { ok: true };
 }
 export async function review(e: Env, id: string, approve: boolean) {
@@ -252,6 +274,11 @@ export async function summary(e: Env, o: Order, s: Settings) {
       card: [s.after_buy_text, s.card_number, s.card_bank_name, s.card_holder]
         .filter(Boolean)
         .join("\n"),
+      card_number: s.card_number ? formatCardNumber(s.card_number) : "",
+      card_raw: s.card_number.replace(/\D/g, ""),
+      card_bank: s.card_bank_name,
+      card_holder: s.card_holder,
+      card_note: s.after_buy_text,
     };
   return result;
 }

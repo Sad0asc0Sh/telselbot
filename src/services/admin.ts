@@ -26,7 +26,9 @@ import {
 import { checkout, review } from "../payments";
 import { saveSettings, settings, schema } from "../config/settings-schema";
 import { languages, updateLanguage } from "../i18n";
-import { ticket, messages } from "./tickets";
+import { ticket, messages, setTicketStatus } from "./tickets";
+import { toJalaliMonthDay, tehranDayStart } from "../utils/jalali";
+import { DAY } from "../core";
 type Data = Record<string, unknown>;
 const enabled = (b: unknown) => Number(b === true || b === 1);
 export async function savePanel(e: Env, d: Data) {
@@ -167,22 +169,80 @@ export async function savePlan(e: Env, d: Data) {
 const lists: Record<string, string> = {
   panels:
     "SELECT id,name,kind,base_url,sub_base_url,enabled,health,checked_at,dns_endpoints FROM panels ORDER BY id DESC",
-  categories: "SELECT * FROM categories ORDER BY id DESC",
-  plans: `SELECT p.*,(SELECT json_group_array(json_object('panel_id',panel_id,'inbound_ids',json(inbound_ids),'group_ids',json(group_ids),'speed_mbps',speed_mbps,'reset_mode',reset_mode)) FROM plan_targets WHERE plan_id=p.id) targets FROM plans p ORDER BY id DESC`,
-  users: "SELECT * FROM users ORDER BY telegram_id DESC",
-  orders:
-    "SELECT id,telegram_id,kind,amount,method,status,receipt,photo,created_at,subscription_id FROM orders ORDER BY created_at DESC",
-  tickets: "SELECT * FROM tickets ORDER BY id DESC",
+  categories:
+    "SELECT c.*,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id) AS plan_count FROM categories c ORDER BY c.id DESC",
+  plans: `SELECT p.*,c.name AS category_name,(SELECT json_group_array(json_object('panel_id',panel_id,'inbound_ids',json(inbound_ids),'group_ids',json(group_ids),'speed_mbps',speed_mbps,'reset_mode',reset_mode)) FROM plan_targets WHERE plan_id=p.id) targets FROM plans p LEFT JOIN categories c ON c.id=p.category_id ORDER BY p.id DESC`,
+  users: `SELECT u.*,(SELECT COUNT(*) FROM subscriptions s WHERE s.telegram_id=u.telegram_id AND s.status IN ('active','pending_ip')) AS active_subs,(SELECT COUNT(*) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status='fulfilled') AS orders_count FROM users u ORDER BY u.telegram_id DESC`,
+  orders: `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id ORDER BY o.created_at DESC`,
+  tickets: `SELECT t.*,u.name AS user_name,(SELECT body FROM ticket_messages m WHERE m.ticket_id=t.id ORDER BY m.id DESC LIMIT 1) AS last_body,(SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id=t.id) AS msg_count FROM tickets t LEFT JOIN users u ON u.telegram_id=t.telegram_id ORDER BY t.id DESC`,
   discounts: "SELECT * FROM discount_codes ORDER BY rowid DESC",
   audit: "SELECT * FROM audit_logs ORDER BY id DESC",
   broadcast: "SELECT * FROM broadcasts ORDER BY id DESC",
 };
 export async function adminRead(e: Env, key: string, id?: string, page = 0) {
-  if (key === "stats")
-    return required(
-      e,
-      "SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM panels WHERE enabled=1) AS activePanels,(SELECT count(*) FROM orders WHERE status='review') AS pendingReview",
-    );
+  const offset = integer(page, 0, 10000) * 40;
+  if (key === "stats") {
+    const now = Date.now();
+    const todayStart = tehranDayStart(now);
+    const weekStart = todayStart - 6 * DAY;
+    const prevWeekStart = weekStart - 7 * DAY;
+    const monthStart = todayStart - 29 * DAY;
+    const [counts, revenue, dailyRows] = await Promise.all([
+      required<Record<string, number>>(
+        e,
+        `SELECT
+          (SELECT count(*) FROM users) AS users,
+          (SELECT count(*) FROM panels WHERE enabled=1) AS activePanels,
+          (SELECT count(*) FROM panels WHERE enabled=1 AND health='offline') AS offlinePanels,
+          (SELECT count(*) FROM orders WHERE status='review') AS pendingReview,
+          (SELECT count(*) FROM orders WHERE status='failed') AS failedOrders,
+          (SELECT count(*) FROM tickets WHERE status='open') AS openTickets,
+          (SELECT count(*) FROM subscriptions WHERE status IN ('active','pending_ip')) AS activeSubs`,
+      ),
+      required<Record<string, number>>(
+        e,
+        `SELECT
+          COALESCE(SUM(CASE WHEN status IN ('paid','processing','fulfilled') AND created_at>=? THEN amount ELSE 0 END),0) AS revenueToday,
+          COALESCE(SUM(CASE WHEN status IN ('paid','processing','fulfilled') AND created_at>=? THEN amount ELSE 0 END),0) AS revenueMonth,
+          COALESCE(SUM(CASE WHEN status IN ('paid','processing','fulfilled') AND created_at>=? AND created_at<? THEN amount ELSE 0 END),0) AS revenuePrevWeek,
+          COALESCE(SUM(CASE WHEN status IN ('paid','processing','fulfilled') AND kind='topup' AND created_at>=? THEN amount ELSE 0 END),0) AS topupTotal,
+          COALESCE(SUM(CASE WHEN status IN ('paid','processing','fulfilled') AND kind!='topup' AND created_at>=? THEN amount ELSE 0 END),0) AS orderTotal
+        FROM orders`,
+        todayStart,
+        monthStart,
+        prevWeekStart,
+        weekStart,
+        monthStart,
+        monthStart,
+      ),
+      rows<{ day_idx: number; orders: number; topups: number; count: number }>(
+        e,
+        `SELECT CAST((created_at - ?) / 86400000 AS INTEGER) AS day_idx,
+          COALESCE(SUM(CASE WHEN kind!='topup' THEN amount ELSE 0 END),0) AS orders,
+          COALESCE(SUM(CASE WHEN kind='topup' THEN amount ELSE 0 END),0) AS topups,
+          COUNT(*) AS count
+         FROM orders
+         WHERE status IN ('paid','processing','fulfilled') AND created_at>=?
+         GROUP BY day_idx`,
+        weekStart,
+        weekStart,
+      ),
+    ]);
+    const daily = Array.from({ length: 7 }, (_, i) => {
+      const ts = weekStart + i * DAY;
+      const r = dailyRows.find((d) => d.day_idx === i);
+      const orders = r?.orders ?? 0;
+      const topups = r?.topups ?? 0;
+      return {
+        label: toJalaliMonthDay(ts),
+        orders,
+        topups,
+        total: orders + topups,
+        count: r?.count ?? 0,
+      };
+    });
+    return { ...counts, ...revenue, daily };
+  }
   if (key === "settings") return settings(e, true);
   if (key === "schema") return schema;
   if (key === "languages") return languages(e);
@@ -194,27 +254,124 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0) {
     );
   if (key === "options") return options(e, integer(id), true);
   if (key === "messages") return messages(e, integer(id));
+  if (key === "user") {
+    const uid = integer(id);
+    const [profile, servicesList, ordersList, txs] = await Promise.all([
+      required(
+        e,
+        `SELECT u.*,(SELECT COUNT(*) FROM subscriptions s WHERE s.telegram_id=u.telegram_id AND s.status IN ('active','pending_ip')) AS active_subs,(SELECT COUNT(*) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status='fulfilled') AS orders_count,(SELECT COALESCE(SUM(amount),0) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status IN ('paid','processing','fulfilled') AND o.kind!='topup') AS total_spent,(SELECT COALESCE(SUM(amount),0) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status IN ('paid','processing','fulfilled') AND o.kind='topup') AS total_topup FROM users u WHERE u.telegram_id=?`,
+        uid,
+      ),
+      rows(
+        e,
+        "SELECT s.*,p.name,(p.trial=1 OR o.kind='trial') AS trial FROM subscriptions s JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? AND s.status!='deleted' ORDER BY s.created_at DESC LIMIT 30",
+        uid,
+      ),
+      rows(
+        e,
+        "SELECT o.id,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.created_at FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 20",
+        uid,
+      ),
+      rows(
+        e,
+        "SELECT kind,amount,created_at FROM transactions WHERE telegram_id=? ORDER BY created_at DESC LIMIT 20",
+        uid,
+      ),
+    ]);
+    return {
+      user: profile,
+      services: servicesList,
+      orders: ordersList,
+      transactions: txs,
+    };
+  }
   if (key === "services")
     return rows(
       e,
       "SELECT s.*,p.name,(p.trial=1 OR o.kind='trial') AS trial FROM subscriptions s JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? ORDER BY s.created_at DESC LIMIT 40 OFFSET ?",
       integer(id),
-      page * 40,
+      offset,
     );
-  if (key === "users" && id)
-    return rows(e, "SELECT * FROM users WHERE telegram_id=?", integer(id));
-  if (key === "orders" && id === "review")
+  if (key === "users" && id) {
+    const q = id.trim();
+    if (q === "active" || q === "banned")
+      return rows(
+        e,
+        `SELECT u.*,(SELECT COUNT(*) FROM subscriptions s WHERE s.telegram_id=u.telegram_id AND s.status IN ('active','pending_ip')) AS active_subs,(SELECT COUNT(*) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status='fulfilled') AS orders_count FROM users u WHERE u.banned=? ORDER BY u.telegram_id DESC LIMIT 40 OFFSET ?`,
+        q === "banned" ? 1 : 0,
+        offset,
+      );
+    const like = "%" + q + "%";
     return rows(
       e,
-      "SELECT id,telegram_id,kind,amount,method,status,receipt,photo,created_at FROM orders WHERE status='review' ORDER BY updated_at LIMIT 40 OFFSET ?",
-      page * 40,
+      `SELECT u.*,(SELECT COUNT(*) FROM subscriptions s WHERE s.telegram_id=u.telegram_id AND s.status IN ('active','pending_ip')) AS active_subs,(SELECT COUNT(*) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status='fulfilled') AS orders_count FROM users u WHERE CAST(u.telegram_id AS TEXT) LIKE ? OR u.name LIKE ? ORDER BY u.telegram_id DESC LIMIT 40 OFFSET ?`,
+      like,
+      like,
+      offset,
     );
+  }
+  if (key === "orders" && id) {
+    const q = id.trim();
+    if (
+      [
+        "pending",
+        "review",
+        "paid",
+        "processing",
+        "fulfilled",
+        "rejected",
+        "failed",
+      ].includes(q)
+    )
+      return rows(
+        e,
+        `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.status=? ORDER BY o.updated_at DESC LIMIT 40 OFFSET ?`,
+        q,
+        offset,
+      );
+    const like = "%" + q + "%";
+    return rows(
+      e,
+      `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.id LIKE ? OR CAST(o.telegram_id AS TEXT) LIKE ? OR u.name LIKE ? ORDER BY o.created_at DESC LIMIT 40 OFFSET ?`,
+      like,
+      like,
+      like,
+      offset,
+    );
+  }
+  if (key === "tickets" && id && ["open", "closed"].includes(id))
+    return rows(
+      e,
+      `SELECT t.*,u.name AS user_name,(SELECT body FROM ticket_messages m WHERE m.ticket_id=t.id ORDER BY m.id DESC LIMIT 1) AS last_body,(SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id=t.id) AS msg_count FROM tickets t LEFT JOIN users u ON u.telegram_id=t.telegram_id WHERE t.status=? ORDER BY t.id DESC LIMIT 40 OFFSET ?`,
+      id,
+      offset,
+    );
+  if (key === "audit" && id) {
+    const like = "%" + id.trim() + "%";
+    return rows(
+      e,
+      "SELECT * FROM audit_logs WHERE actor LIKE ? OR action LIKE ? ORDER BY id DESC LIMIT 40 OFFSET ?",
+      like,
+      like,
+      offset,
+    );
+  }
+  if (key === "broadcast") {
+    const [jobs, totalRow] = await Promise.all([
+      rows<Record<string, unknown>>(
+        e,
+        lists.broadcast + " LIMIT 40 OFFSET ?",
+        offset,
+      ),
+      required<{ total: number }>(
+        e,
+        "SELECT COUNT(*) AS total FROM users WHERE banned=0",
+      ),
+    ]);
+    return jobs.map((j) => ({ ...j, total_users: totalRow.total }));
+  }
   check(Object.hasOwn(lists, key), "missing", 404);
-  return rows(
-    e,
-    lists[key] + " LIMIT 40 OFFSET ?",
-    integer(page, 0, 10000) * 40,
-  );
+  return rows(e, lists[key] + " LIMIT 40 OFFSET ?", offset);
 }
 export async function removeService(e: Env, sid: string) {
   check(
@@ -336,12 +493,47 @@ export async function adminWrite(e: Env, key: string, d: Data) {
     case "reply":
       return ticket(e, 0, integer(d.id), field(d.body, 1800), true);
     case "close":
+      await setTicketStatus(e, integer(d.id), "closed");
+      break;
+    case "reopen":
+      await setTicketStatus(e, integer(d.id), "open");
+      break;
+    case "panel_toggle":
       await run(
         e,
-        "UPDATE tickets SET status='closed' WHERE id=?",
+        "UPDATE panels SET enabled=? WHERE id=?",
+        enabled(d.enabled),
         integer(d.id),
       );
       break;
+    case "plan_toggle":
+      await run(
+        e,
+        "UPDATE plans SET enabled=? WHERE id=?",
+        enabled(d.enabled),
+        integer(d.id),
+      );
+      break;
+    case "category_toggle":
+      await run(
+        e,
+        "UPDATE categories SET enabled=? WHERE id=?",
+        enabled(d.enabled),
+        integer(d.id),
+      );
+      break;
+    case "message": {
+      const { send, escHtml } = await import("../telegram/api");
+      await send(
+        e,
+        integer(d.telegram_id),
+        `✉️ <b>پیام پشتیبانی</b>\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n${escHtml(field(d.body, 3000))}`,
+        [],
+        undefined,
+        { parse_mode: "HTML" },
+      );
+      return { status: "messageSent" };
+    }
     case "approve":
     case "reject":
     case "retry":

@@ -47,6 +47,7 @@ it.skipIf(!existsSync(browserPath))(
             "style.css",
             "fa.woff2",
             "latin.woff2",
+            "mark.svg",
           ].includes(file)
         )
           return route.fulfill({
@@ -85,12 +86,26 @@ it.skipIf(!existsSync(browserPath))(
       await p.goto(
         e.PUBLIC_URL + "/mini#tgWebAppData=" + encodeURIComponent(auth),
       );
+      await p.waitForSelector("#tabbar", { timeout: 3500 }).catch(async (err) => {
+        console.error("ERRORS:", errors, "HTML:", await p.locator("#app").innerHTML());
+        throw err;
+      });
+      await p.locator("#tabbar").getByText("فروشگاه", { exact: true }).click();
+      await p.locator(".ma-list-row").first().click();
       await p.locator(".grid section button").click();
       await p.locator("dialog button[type=submit]").click();
       const link = p.locator("dialog a");
       await link.waitFor();
       const path = await link.getAttribute("href");
       expect(path).toContain("/s/");
+      if (process.env.SCREENSHOTS) {
+        mkdirSync(".local", { recursive: true });
+        await p.locator("dialog .modal-head button").click();
+        await p.locator("#tabbar").getByText("خانه", { exact: true }).click();
+        await p.locator(".ma-greet").waitFor();
+        await p.waitForTimeout(350);
+        await p.screenshot({ path: ".local/mini-home.png", fullPage: true });
+      }
       const serviceId = (await e.DB.prepare(
         "SELECT id FROM subscriptions",
       ).first<{ id: string }>())!.id;
@@ -115,10 +130,15 @@ it.skipIf(!existsSync(browserPath))(
         await p.screenshot({ path: ".local/portal.png", fullPage: true });
       }
       await p.evaluate(() => sessionStorage.clear());
+      await p.setViewportSize({ width: 1280, height: 800 });
       await p.goto(e.PUBLIC_URL + "/admin");
       await p.fill("[name=password]", e.ADMIN_PASSWORD);
       await p.click("[type=submit]");
       await p.locator("aside").waitFor();
+      if (process.env.SCREENSHOTS) {
+        await p.waitForSelector(".kpi-grid");
+        await p.screenshot({ path: ".local/admin-fa.png", fullPage: true });
+      }
       await p.selectOption("#lang", "en");
       await p.locator("aside").getByText("Panels", { exact: true }).click();
       await p

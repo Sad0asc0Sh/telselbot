@@ -13,7 +13,19 @@ type Field = [
   english: string,
   persian: string,
   initial: string | number | boolean,
-  kind?: "secret" | "url" | "text" | "theme",
+  kind?:
+    | "secret"
+    | "url"
+    | "text"
+    | "theme"
+    | "color"
+    | "mini_theme"
+    | "buy_layout"
+    | "delivery_style"
+    | "c2c_style"
+    | "dsub_style"
+    | "dsub_cards"
+    | "dsub_density",
 ];
 const sections: Record<string, Field[]> = {
   store: [
@@ -30,6 +42,11 @@ const sections: Record<string, Field[]> = {
     ],
     ["force_join_enabled", "Require channel membership", "عضویت اجباری", false],
     ["miniapp_enabled", "Mini App", "مینی‌اپ", true],
+    ["miniapp_theme", "Mini App theme", "پوستهٔ مینی‌اپ", "clean-light", "mini_theme"],
+    ["main_menu_columns", "Bot menu columns (1 or 2)", "تعداد ستون منوی ربات (۱ یا ۲)", 2],
+    ["buy_product_layout", "Product row layout", "چیدمان دکمهٔ طرح‌ها", "classic", "buy_layout"],
+    ["terms_enabled", "Show terms in Mini App", "نمایش قوانین در مینی‌اپ", false],
+    ["terms_text", "Terms text", "متن قوانین و شرایط", ""],
     ["btn_buy", "Buy label", "عنوان خرید", ""],
     ["btn_wallet", "Wallet label", "عنوان کیف پول", ""],
     ["btn_my_orders", "Services label", "عنوان سرویس‌ها", ""],
@@ -39,6 +56,7 @@ const sections: Record<string, Field[]> = {
     ["support_ticket_new_enabled", "New support tickets", "تیکت جدید", true],
   ],
   delivery: [
+    ["delivery_style", "Delivery message style", "سبک پیام تحویل", "classic", "delivery_style"],
     [
       "delivery_message_template_default",
       "Delivery · {name} {url} {days} {gb}",
@@ -55,6 +73,10 @@ const sections: Record<string, Field[]> = {
   ],
   payment: [
     ["card_to_card_enabled", "Card transfer", "کارت به کارت", true],
+    ["c2c_message_style", "Card message style", "سبک پیام کارت‌به‌کارت", "pretty", "c2c_style"],
+    ["c2c_show_bank", "Show bank name", "نمایش نام بانک", true],
+    ["c2c_copy_holder", "Show copy holder button", "دکمهٔ کپی نام صاحب کارت", false],
+    ["c2c_protect_card", "Protect card message", "محافظت از پیام شماره کارت", false],
     ["card_holder", "Card holder", "صاحب کارت", ""],
     ["card_number", "Card number", "شماره کارت", ""],
     ["card_bank_name", "Bank", "نام بانک", ""],
@@ -76,10 +98,17 @@ const sections: Record<string, Field[]> = {
     ["dsub_support_url", "Support URL", "نشانی پشتیبانی", "", "url"],
     ["dsub_footer_text", "Footer", "پاورقی", ""],
     ["dsub_theme", "Theme", "پوسته", "auto", "theme"],
+    ["dsub_style", "Visual style", "سبک طراحی صفحه", "modern", "dsub_style"],
+    ["dsub_accent_color", "Primary accent color", "رنگ اصلی", "#6366f1", "color"],
+    ["dsub_secondary_color", "Secondary accent color", "رنگ دوم", "#06b6d4", "color"],
+    ["dsub_card_style", "Card corners", "گوشهٔ کارت‌ها", "rounded", "dsub_cards"],
+    ["dsub_density", "Layout density", "تراکم چیدمان", "comfortable", "dsub_density"],
     ["dsub_show_configs", "Show configs", "نمایش کانفیگ", true],
     ["dsub_show_chart", "Usage bar", "نوار مصرف", true],
     ["dsub_show_qr", "Show QR", "نمایش QR", true],
     ["dsub_show_apps", "Show imports", "ورود به برنامه‌ها", true],
+    ["dsub_show_faq", "Show FAQ", "نمایش سؤالات متداول", false],
+    ["dsub_faq", "FAQ (Question | Answer per line)", "سؤالات متداول (هر خط: سؤال | پاسخ)", ""],
     ["manual_ip", "Allow manual IP", "اجازهٔ آی‌پی دستی", false],
   ],
   maintenance: [
@@ -151,6 +180,41 @@ export async function saveSettings(e: Env, values: Record<string, unknown>) {
           Number(v) >= (k === "expired_delete_days" ? 0 : 1),
       );
     if (f.type === "theme") check(["auto", "dark", "light"].includes(v));
+    if (f.type === "color") check(/^#[0-9a-fA-F]{6}$/.test(v));
+    if (f.type === "mini_theme")
+      check(
+        [
+          "clean-light",
+          "synthwave",
+          "neon-mint",
+          "royal-violet",
+          "blood-moon",
+          "aurora-ice",
+          "auto",
+        ].includes(v),
+      );
+    if (f.type === "buy_layout") check(["classic", "split"].includes(v));
+    if (f.type === "delivery_style")
+      check(
+        [
+          "classic",
+          "status",
+          "compact",
+          "usage",
+          "detailed",
+          "link_only",
+        ].includes(v),
+      );
+    if (f.type === "c2c_style") check(["pretty", "classic"].includes(v));
+    if (f.type === "dsub_style")
+      check(
+        ["minimal", "modern", "glass", "cyberpunk", "classic"].includes(v),
+      );
+    if (f.type === "dsub_cards")
+      check(["rounded", "soft", "sharp"].includes(v));
+    if (f.type === "dsub_density")
+      check(["comfortable", "compact"].includes(v));
+    if (k === "main_menu_columns") check(["1", "2"].includes(v));
     if (f.type === "url" && v) v = https(v);
     if (k === "force_join_channel" && v) check(/^@[a-zA-Z0-9_]{4,32}$/.test(v));
     if (f.type === "secret") {

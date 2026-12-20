@@ -30,8 +30,9 @@ import {
 } from "../services/quota";
 import { links, lockLinks, unlockLinks } from "../services/subscriptions";
 import { refreshStatus } from "../services/dns";
-import { send } from "../telegram/api";
+import { btn, copyBtn, escHtml, send, urlBtn, type Button } from "../telegram/api";
 import { locale } from "../i18n";
+import { progressBar, toJalali } from "../utils/jalali";
 export interface Snapshot {
   plan: Plan;
   targets: Target[];
@@ -387,36 +388,151 @@ export async function notifyOrder(e: Env, o: Order) {
     ),
   ]);
   const { t } = await locale(e, u.lang);
-  let body = t[o.status] + " · " + o.id;
   if (o.status === "failed") {
-    body = t.orderFailed + " · " + o.id;
-    await send(e, e.OWNER_ID, body).catch(() => undefined);
+    const body = `⚠️ <b>${escHtml(t.orderFailed)}</b>\n🆔 <code>${escHtml(o.id)}</code>`;
+    await send(
+      e,
+      e.OWNER_ID,
+      body,
+      [[btn("📦 " + t.orders, "adm:orders", "primary")]],
+      undefined,
+      { parse_mode: "HTML" },
+    ).catch(() => undefined);
+    return send(e, o.telegram_id, body, [[btn("🏠 " + t.home, "home")]], undefined, {
+      parse_mode: "HTML",
+    });
   }
-  if (o.status === "fulfilled" && o.subscription_id) {
-    const { plan, targets } = JSON.parse(o.snapshot) as Snapshot;
-    const sub = await service(e, o.subscription_id);
-    const url = base(e) + "/s/" + sub.sub_token;
-    const values: Record<string, string> = {
-      url,
-      name: plan.name,
-      gb: String(plan.volume_gb),
-      days: String(plan.duration_days),
-    };
-    const texts = [
-      ...new Set(
-        targets
-          .map(
-            (target) =>
-              s["delivery_message_template_" + target.kind.replace("-", "")],
-          )
-          .filter(Boolean),
-      ),
-    ];
-    const template = texts.join("\n") || s.delivery_message_template_default;
-    body +=
-      "\n" + template.replace(/\{(name|url|days|gb)\}/g, (_, k) => values[k]);
-    if (!body.includes(url)) body += "\n" + url;
-    if (targets.some((x) => x.kind === "dn3-ui")) body += "\n" + t.dnsHint;
+  if (o.status !== "fulfilled" || !o.subscription_id) {
+    const icon = o.status === "rejected" ? "❌" : "⏳";
+    return send(
+      e,
+      o.telegram_id,
+      `${icon} <b>${escHtml(t[o.status] || o.status)}</b>\n🆔 <code>${escHtml(o.id)}</code>`,
+      [[btn("🏠 " + t.home, "home")]],
+      undefined,
+      { parse_mode: "HTML" },
+    );
   }
-  return send(e, o.telegram_id, body);
+  const { plan, targets } = JSON.parse(o.snapshot) as Snapshot;
+  const sub = await service(e, o.subscription_id);
+  const url = base(e) + "/s/" + sub.sub_token;
+  const hasDns = targets.some((x) => x.kind === "dn3-ui");
+  const hasVpn = targets.some((x) => x.kind === "3x-ui");
+  const protoLabel =
+    hasVpn && hasDns ? "VPN + Smart DNS" : hasDns ? "Smart DNS" : "VPN";
+  const volLabel = plan.volume_gb ? `${plan.volume_gb} GB` : t.unlimited;
+  const durLabel = plan.duration_days
+    ? `${plan.duration_days} ${t.days}`
+    : t.unlimited;
+  const expText =
+    hasDns && !hasVpn
+      ? `${durLabel} (${t.afterIp})`
+      : plan.start_on_first_use
+        ? t.onHold
+        : plan.duration_days
+          ? toJalali(Date.now() + plan.duration_days * DAY)
+          : t.unlimited;
+  const customTemplates = [
+    ...new Set(
+      targets
+        .map(
+          (target) =>
+            s["delivery_message_template_" + target.kind.replace("-", "")],
+        )
+        .filter(Boolean),
+    ),
+  ];
+  const values: Record<string, string> = {
+    url,
+    name: plan.name,
+    gb: String(plan.volume_gb),
+    days: String(plan.duration_days),
+  };
+  let body = "";
+  if (customTemplates.length) {
+    const template = customTemplates.join("\n");
+    body = `✅ <b>${escHtml(t.fulfilled)}</b> · <code>${escHtml(o.id)}</code>\n${escHtml(
+      template.replace(/\{(name|url|days|gb)\}/g, (_, k) => values[k]),
+    )}`;
+    if (!body.includes(url)) body += `\n\n🌐 <code>${escHtml(url)}</code>`;
+  } else {
+    const style = s.delivery_style || "classic";
+    if (style === "compact") {
+      body = `✅ <b>${escHtml(plan.name)}</b>\n🔋 ${escHtml(volLabel)}  •  ⏰ ${escHtml(durLabel)}\n\n🌐 <code>${escHtml(url)}</code>`;
+    } else if (style === "link_only") {
+      body = `🔗 <b>${escHtml(t.subscription)}</b>\n📦 ${escHtml(plan.name)}\n\n<code>${escHtml(url)}</code>\n\n💡 ${u.lang === "fa" ? "با لمس لینک، خودکار کپی می‌شود." : "Tap the link to copy."}`;
+    } else if (style === "status") {
+      body = [
+        `✅ <b>${u.lang === "fa" ? "سرویس با موفقیت آماده شد" : "Service is ready"}</b>`,
+        `${u.lang === "fa" ? "وضعیت" : "Status"}: ${hasDns && !hasVpn ? "🟡 " + escHtml(t.pending_ip) : "🟢 " + escHtml(t.active)}`,
+        `📋 <b>${escHtml(plan.name)}</b>`,
+        `📡 ${escHtml(protoLabel)}`,
+        `🌐 ${escHtml(t.limit)}: ${escHtml(volLabel)}`,
+        `⏳ ${escHtml(t.expires)}: ${escHtml(expText)}`,
+        "",
+        `🔗 <code>${escHtml(url)}</code>`,
+      ].join("\n");
+    } else if (style === "usage") {
+      const bar = plan.volume_gb ? progressBar(0, plan.volume_gb) : "";
+      body = [
+        `✅ <b>${escHtml(plan.name)}</b>`,
+        ...(bar ? [`📊 ${escHtml(t.used)}: ${bar} 0%`] : []),
+        `🔋 ${escHtml(t.remaining)}: ${escHtml(volLabel)}`,
+        `⏰ ${escHtml(t.duration)}: ${escHtml(durLabel)}`,
+        `📅 ${escHtml(t.expires)}: ${escHtml(expText)}`,
+        "",
+        `<blockquote>🔗 <b>${escHtml(t.subscription)}</b>\n<code>${escHtml(url)}</code></blockquote>`,
+        u.lang === "fa" ? "با لمس لینک، خودکار کپی می‌شود." : "Tap link to copy.",
+      ].join("\n");
+    } else if (style === "detailed") {
+      body = [
+        "━━━━━━━━━━━━━━",
+        `✅ <b>${escHtml(t.fulfilled)}</b> · <code>${escHtml(o.id)}</code>`,
+        "━━━━━━━━━━━━━━",
+        `<blockquote><b>${u.lang === "fa" ? "مشخصات سرویس" : "Service specs"}</b>`,
+        `📦 ${escHtml(t.plan)}: ${escHtml(plan.name)}`,
+        `📡 ${escHtml(t.kind)}: ${escHtml(protoLabel)}`,
+        `🔋 ${escHtml(t.limit)}: ${escHtml(volLabel)}`,
+        `⏰ ${escHtml(t.duration)}: ${escHtml(durLabel)}`,
+        `📅 ${escHtml(t.expires)}: ${escHtml(expText)}</blockquote>`,
+        "",
+        `<blockquote><b>${u.lang === "fa" ? "لینک اتصال" : "Connection link"}</b>`,
+        `🌐 <code>${escHtml(url)}</code></blockquote>`,
+        u.lang === "fa" ? "با لمس لینک، خودکار کپی می‌شود." : "Tap link to copy.",
+      ].join("\n");
+    } else {
+      // classic (Shopvpn default)
+      body = [
+        u.lang === "fa"
+          ? "<b>سفارش شما آماده است</b> ✨"
+          : "<b>Your order is ready</b> ✨",
+        "",
+        `<blockquote><b>${u.lang === "fa" ? "اطلاعات سرویس" : "Service info"}</b>`,
+        `📡 ${escHtml(t.kind)}: ${escHtml(protoLabel)}`,
+        `🔮 ${escHtml(t.plan)}: ${escHtml(plan.name)}`,
+        `🔋 ${escHtml(t.limit)}: ${escHtml(volLabel)}`,
+        `⏰ ${escHtml(t.duration)}: ${escHtml(durLabel)}`,
+        `📅 ${escHtml(t.expires)}: ${escHtml(expText)}</blockquote>`,
+        "",
+        `<blockquote><b>${u.lang === "fa" ? "لینک اتصال" : "Connection link"}</b>`,
+        `🌐 <code>${escHtml(url)}</code></blockquote>`,
+        u.lang === "fa"
+          ? "با لمس لینک بالا، خودکار کپی می‌شود."
+          : "Tap the link above to copy.",
+      ].join("\n");
+    }
+  }
+  if (hasDns) body += `\n\n📡 ${escHtml(t.dnsHint)}`;
+  const buttons: Button[][] = [
+    [urlBtn("🌐 " + t.subscription, url + "?view=page", "primary")],
+    [
+      copyBtn("📋 " + t.copy, url),
+      btn("📦 " + t.services, "service:" + sub.id),
+    ],
+  ];
+  if (hasDns)
+    buttons.push([urlBtn("📡 " + t.activate, url + "?view=page", "success")]);
+  return send(e, o.telegram_id, body, buttons, undefined, {
+    parse_mode: "HTML",
+  });
 }

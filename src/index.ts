@@ -8,6 +8,7 @@ import {
   equal,
   field,
   integer,
+  one,
   Problem,
   required,
   rows,
@@ -28,7 +29,12 @@ import {
 import { notifyOrder } from "./payments/fulfill";
 import { expireIpLeases } from "./services/dns";
 import { pollQuotas } from "./services/quota";
-import { dnsIp, portal } from "./portal";
+import { dnsIp, portal, portalPreview, sharedUsage, usage } from "./portal";
+import { links, service } from "./payments/fulfill";
+import { dnsMeta, provider } from "./providers";
+import { endpoints, GB } from "./providers/dn3ui";
+import { GiB } from "./providers/threexui";
+import { metered } from "./services/quota";
 import { adminRead, adminWrite } from "./services/admin";
 import {
   backupFile,
@@ -37,8 +43,8 @@ import {
   sendBackup,
 } from "./services/backup";
 import { scheduled } from "./services/cron";
-import { messages, ticket } from "./services/tickets";
-import { setup, telegram } from "./telegram/api";
+import { messages, setTicketStatus, ticket } from "./services/tickets";
+import { btn, sendPhotoUpload, setup, telegram } from "./telegram/api";
 import { processUpdate, type Update } from "./telegram/bot";
 export const app = new Hono<App>();
 app.onError((err, c) => {
@@ -63,9 +69,17 @@ const smallBody = bodyLimit({
     throw new Problem("large", 413);
   },
 });
+const receiptBody = bodyLimit({
+  maxSize: 6 * 1024 * 1024,
+  onError: () => {
+    throw new Problem("large", 413);
+  },
+});
 app.use("*", async (c, next) => {
-  if (c.req.method === "POST" && c.req.path !== "/api/admin/restore")
-    return smallBody(c, next);
+  if (c.req.method === "POST") {
+    if (c.req.path === "/api/miniapp/receipt") return receiptBody(c, next);
+    if (c.req.path !== "/api/admin/restore") return smallBody(c, next);
+  }
   return next();
 });
 app.use("*", async (c, next) => {
@@ -76,7 +90,7 @@ app.use("*", async (c, next) => {
   c.header("X-Robots-Tag", "noindex,nofollow");
   c.header(
     "Content-Security-Policy",
-    "default-src 'self'; img-src 'self' https: data:; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
 });
 app.get("/s/:token", portal);
@@ -113,10 +127,26 @@ app.post("/webhook/payment/:gateway", async (c) => {
 app.get("/api/locale/:lang", async (c) =>
   c.json(await locale(c.env, c.req.param("lang"))),
 );
+app.get("/api/theme.css", (c) => {
+  const hexColor = (v: string | undefined, fallback: string) =>
+    v && /^[0-9a-f]{6}$/i.test(v) ? "#" + v.toLowerCase() : fallback;
+  const a = hexColor(c.req.query("a"), "#6366f1");
+  const b = hexColor(c.req.query("b"), "#06b6d4");
+  const css = `:root{--p-accent:${a};--p-accent2:${b};--accent:${a};--accent2:${b};}`;
+  return new Response(css, {
+    headers: {
+      "Content-Type": "text/css; charset=utf-8",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+});
 app.get("/api/store", async (c) => {
   const s = await settings(c.env);
   return c.json({
     name: s.store_name,
+    welcome: s.welcome_text,
+    notice: s.dsub_notice,
+    theme: s.miniapp_theme || "clean-light",
     bot: s.bot_username || c.env.BOT_USERNAME || "",
     channel: on(s, "force_join_enabled") ? s.force_join_channel : "",
   });
@@ -132,6 +162,7 @@ app.use("/api/admin/*", async (c, next) => {
 });
 app.post("/api/admin/logout", logout);
 app.get("/api/admin/session", (c) => c.json({ csrf: c.get("csrf") }));
+app.get("/api/admin/sub-preview", portalPreview);
 app.get("/api/admin/settings/schema", async (c) =>
   c.json(await adminRead(c.env, "schema")),
 );
@@ -226,53 +257,88 @@ app.get("/api/miniapp/me", async (c) => {
     u = c.get("user"),
     s = await settings(e);
   const page = integer(c.req.query("page") || 0, 0, 10000);
-  const [categories, plans, services, orders, tickets, transactions, methods] =
-    await Promise.all([
-      rows(
-        e,
-        `SELECT c.id,c.name FROM categories c WHERE c.enabled=1 AND EXISTS
+  const [
+    categories,
+    plans,
+    services,
+    orders,
+    tickets,
+    transactions,
+    methods,
+    trialRow,
+  ] = await Promise.all([
+    rows(
+      e,
+      `SELECT c.id,c.name,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0) AS plan_count FROM categories c WHERE c.enabled=1 AND EXISTS
         (SELECT 1 FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0) ORDER BY c.id LIMIT 100`,
-      ),
-      rows(
-        e,
-        "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.enabled=1 AND c.enabled=1 AND (p.trial=0 OR ?=1) LIMIT 150",
-        +on(s, "test_enabled"),
-      ),
-      rows(
-        e,
-        `SELECT s.id,s.status,s.sub_token,p.name,p.price,(p.trial=1 OR o.kind='trial') AS trial FROM subscriptions s
+    ),
+    rows(
+      e,
+      `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.enabled=1 AND c.enabled=1 AND (p.trial=0 OR ?=1) LIMIT 150`,
+      +on(s, "test_enabled"),
+    ),
+    rows(
+      e,
+      `SELECT s.id,s.status,s.sub_token,s.quota_bytes,p.name,p.price,p.volume_gb,p.duration_days,(p.trial=1 OR o.kind='trial') AS trial,
+         (SELECT MIN(NULLIF(l.expires_at,0)) FROM subscription_links l WHERE l.subscription_id=s.id AND l.expires_at>0) AS expires_at,
+         (SELECT MAX(CASE WHEN pn.kind='dn3-ui' THEN 1 ELSE 0 END) FROM subscription_links l JOIN panels pn ON pn.id=l.panel_id WHERE l.subscription_id=s.id) AS has_dns,
+         (SELECT MAX(CASE WHEN pn.kind='3x-ui' THEN 1 ELSE 0 END) FROM subscription_links l JOIN panels pn ON pn.id=l.panel_id WHERE l.subscription_id=s.id) AS has_vpn
+         FROM subscriptions s
          JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? AND s.status!='deleted'
          ORDER BY s.created_at DESC LIMIT 30 OFFSET ?`,
-        u.telegram_id,
-        page * 30,
-      ),
-      rows(
-        e,
-        "SELECT id,status,amount,method,checkout_url FROM orders WHERE telegram_id=? ORDER BY created_at DESC LIMIT 20",
-        u.telegram_id,
-      ),
-      rows(
-        e,
-        "SELECT * FROM tickets WHERE telegram_id=? ORDER BY id DESC LIMIT 20",
-        u.telegram_id,
-      ),
-      rows(
-        e,
-        "SELECT kind,amount,created_at FROM transactions WHERE telegram_id=? ORDER BY created_at DESC LIMIT 20",
-        u.telegram_id,
-      ),
-      paymentMethods(e, s),
-    ]);
+      u.telegram_id,
+      page * 30,
+    ),
+    rows(
+      e,
+      `SELECT o.id,o.status,o.kind,o.amount,o.method,o.checkout_url,o.created_at,o.subscription_id,p.name AS plan_name,
+         (SELECT s.sub_token FROM subscriptions s WHERE s.id=o.subscription_id) AS sub_token
+         FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 30`,
+      u.telegram_id,
+    ),
+    rows(
+      e,
+      `SELECT t.*,(SELECT body FROM ticket_messages m WHERE m.ticket_id=t.id ORDER BY m.id DESC LIMIT 1) AS last_body,(SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id=t.id) AS msg_count FROM tickets t WHERE t.telegram_id=? ORDER BY t.id DESC LIMIT 20`,
+      u.telegram_id,
+    ),
+    rows(
+      e,
+      "SELECT kind,amount,created_at FROM transactions WHERE telegram_id=? ORDER BY created_at DESC LIMIT 25",
+      u.telegram_id,
+    ),
+    paymentMethods(e, s),
+    one(e, "SELECT 1 AS ok FROM orders WHERE telegram_id=? AND kind='trial' LIMIT 1", u.telegram_id),
+  ]);
+  const card =
+    on(s, "card_to_card_enabled") && s.card_number
+      ? {
+          card_number: s.card_number.replace(/\D/g, "").replace(/(.{4})/g, "$1 ").trim(),
+          card_raw: s.card_number.replace(/\D/g, ""),
+          card_bank: s.card_bank_name,
+          card_holder: s.card_holder,
+          card_note: s.after_buy_text,
+          card: [s.after_buy_text, s.card_number, s.card_bank_name, s.card_holder]
+            .filter(Boolean)
+            .join("\n"),
+        }
+      : null;
   return c.json({
     user: u,
     store: s.store_name,
     welcome: s.welcome_text,
     contact: s.contact_text,
     guide: s.buy_text,
+    notice: s.dsub_notice,
+    theme: s.miniapp_theme || "clean-light",
+    terms: on(s, "terms_enabled") ? s.terms_text : "",
     base: base(e),
     min: +s.min_amount_wallet_topup,
     methods,
+    card,
     buy: on(s, "buy_enabled"),
+    wallet: on(s, "wallet_enabled"),
+    trialEnabled: on(s, "test_enabled"),
+    trialUsed: !!trialRow,
     support: on(s, "support_ticket_new_enabled"),
     categories,
     plans,
@@ -280,6 +346,81 @@ app.get("/api/miniapp/me", async (c) => {
     orders,
     tickets,
     transactions,
+  });
+});
+app.get("/api/miniapp/services/:id", async (c) => {
+  const e = c.env,
+    u = c.get("user"),
+    id = field(c.req.param("id"));
+  const sub = await service(e, id);
+  check(sub.telegram_id === u.telegram_id, "auth", 403);
+  const plan = await required<{ name: string; price: number; volume_gb: number; duration_days: number }>(
+    e,
+    "SELECT name,price,volume_gb,duration_days FROM plans WHERE id=?",
+    sub.plan_id,
+  );
+  const ls = await links(e, id);
+  const pooled = sub.quota_bytes !== null;
+  const details = await Promise.all(
+    ls.map(async (l) => {
+      const stats = await usage(e, l).catch(() => undefined);
+      let addresses: Record<string, string> = {};
+      if (l.kind === "dn3-ui") {
+        const p = await provider(e, l.panel_id).catch(() => null);
+        if (p?.kind === "dn3-ui") {
+          const meta = await dnsMeta(e, l.panel_id, p).catch(() => null);
+          if (meta) addresses = endpoints(meta.settings, p.publicEndpoints);
+        }
+      }
+      const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
+      const used =
+        stats
+          ? l.kind === "dn3-ui" && !pooled
+            ? metered(l, stats.down)
+            : stats.up + stats.down
+          : l.metered_bytes;
+      return {
+        id: l.id,
+        kind: l.kind,
+        status: stats?.status || l.status,
+        used,
+        up: stats?.up ?? 0,
+        down: stats?.down ?? l.counter_bytes,
+        total: stats?.total ?? Math.round(l.volume_gb * unit),
+        unit,
+        expiry: stats?.expiry ?? l.expires_at,
+        ip: l.client_ip,
+        ip_expires_at: l.ip_expires_at,
+        duration_days: l.duration_days,
+        addresses,
+      };
+    }),
+  );
+  const shared = pooled
+    ? sharedUsage(
+        sub.quota_bytes!,
+        ls.map((l, i) => ({
+          l,
+          stats: {
+            up: details[i].up,
+            down: details[i].down,
+            total: details[i].total,
+            expiry: details[i].expiry,
+            status: details[i].status,
+          },
+        })),
+      )
+    : null;
+  return c.json({
+    id: sub.id,
+    name: plan.name,
+    price: plan.price,
+    status: sub.status,
+    trial: !!sub.trial,
+    url: base(e) + "/s/" + sub.sub_token,
+    portal_url: base(e) + "/s/" + sub.sub_token + "?view=page",
+    shared,
+    links: details,
   });
 });
 app.post("/api/miniapp/language", async (c) => {
@@ -305,15 +446,74 @@ app.post("/api/miniapp/orders", async (c) => {
   return c.json(await summary(e, o, await settings(e, true)));
 });
 app.post("/api/miniapp/receipt", async (c) => {
+  const ct = c.req.header("Content-Type") || "";
+  const uid = c.get("user").telegram_id;
+  if (ct.includes("multipart/form-data")) {
+    const fd = await c.req.formData();
+    const id = field(String(fd.get("id") || ""));
+    const text = String(fd.get("text") || "").trim().slice(0, 750);
+    const file = fd.get("photo");
+    let photoId: string | undefined;
+    if (file instanceof Blob && file.size > 0) {
+      check(file.size <= 5 * 1024 * 1024, "large", 413);
+      check(file.type.startsWith("image/"), "invalid");
+      const orderRow = await required<{ amount: number }>(
+        c.env,
+        "SELECT amount FROM orders WHERE id=? AND telegram_id=? AND method='card' AND status='pending'",
+        id,
+        uid,
+      );
+      const up = await sendPhotoUpload(
+        c.env,
+        c.env.OWNER_ID,
+        file,
+        `💳 <b>رسید جدید (مینی‌اپ)</b>\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n🆔 سفارش: <code>${id}</code>\n👤 کاربر: <code>${uid}</code>\n💰 ${orderRow.amount.toLocaleString("fa")} تومان${text ? "\n\n" + text : ""}`,
+        [
+          [
+            btn("✅ تأیید", "approve:" + id, "success"),
+            btn("❌ رد", "reject:" + id, "danger"),
+          ],
+          [
+            btn("👤 کاربر", "usr:" + uid),
+            btn("🚫 مسدود", "ban:" + uid + ":1", "danger"),
+          ],
+        ],
+      );
+      photoId = up.file_id;
+      return c.json(await receipt(c.env, uid, id, text, photoId, false));
+    }
+    return c.json(await receipt(c.env, uid, id, text));
+  }
   const body = await c.req.json<{ id: string; text: string }>();
   return c.json(
-    await receipt(
-      c.env,
-      c.get("user").telegram_id,
-      field(body.id),
-      field(body.text, 750),
-    ),
+    await receipt(c.env, uid, field(body.id), field(body.text, 750)),
   );
+});
+app.post("/api/miniapp/tickets/:id/close", async (c) => {
+  check(
+    await setTicketStatus(
+      c.env,
+      integer(c.req.param("id")),
+      "closed",
+      c.get("user").telegram_id,
+    ),
+    "missing",
+    404,
+  );
+  return c.json({ ok: true });
+});
+app.post("/api/miniapp/tickets/:id/reopen", async (c) => {
+  check(
+    await setTicketStatus(
+      c.env,
+      integer(c.req.param("id")),
+      "open",
+      c.get("user").telegram_id,
+    ),
+    "missing",
+    404,
+  );
+  return c.json({ ok: true });
 });
 app.get("/api/miniapp/tickets/:id", async (c) =>
   c.json(
