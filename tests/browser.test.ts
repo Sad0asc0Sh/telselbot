@@ -133,6 +133,7 @@ it.skipIf(!existsSync(browserPath))(
         mkdirSync(".local", { recursive: true });
         await p.evaluate("window.scrollTo(0, 0)");
         await p.waitForTimeout(250);
+        await p.screenshot({ path: ".local/portal-mobile-view.png" });
         await p.screenshot({ path: ".local/portal-mobile.png", fullPage: true });
       }
       await p.setViewportSize({ width: 1280, height: 800 });

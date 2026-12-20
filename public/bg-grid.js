@@ -17,24 +17,24 @@
   const FRAME_MS = coarse ? 33 : 16;
 
   const PALETTE_DARK = {
-    baseLine: [148, 179, 255, 0.075],
-    baseNode: [148, 179, 255, 0.14],
-    activeLine: [0, 180, 255, 0.72],
-    activeNode: [124, 58, 237, 0.95],
+    baseLine: [148, 185, 255, 0.105],
+    baseNode: [165, 200, 255, 0.22],
+    activeLine: [0, 180, 255, 0.78],
+    activeNode: [124, 58, 237, 0.96],
     glow: "124,58,237",
     ripple: "0,180,255",
     pulses: ["0,180,255", "37,99,235", "124,58,237", "56,189,248", "168,85,247"],
-    headAlpha: 0.95,
+    headAlpha: 0.96,
   };
   const PALETTE_LIGHT = {
-    baseLine: [15, 23, 42, 0.06],
-    baseNode: [37, 99, 235, 0.14],
-    activeLine: [37, 99, 235, 0.48],
-    activeNode: [124, 58, 237, 0.72],
+    baseLine: [15, 35, 85, 0.085],
+    baseNode: [37, 99, 235, 0.22],
+    activeLine: [37, 99, 235, 0.56],
+    activeNode: [124, 58, 237, 0.78],
     glow: "37,99,235",
     ripple: "37,99,235",
     pulses: ["0,160,230", "37,99,235", "124,58,237"],
-    headAlpha: 0.78,
+    headAlpha: 0.84,
   };
 
   let pal =
