@@ -4,7 +4,7 @@ import { chromium } from "playwright-core";
 import { env } from "./env";
 import { panels, seed } from "./panels";
 import { app } from "../src";
-import { adjust } from "../src/financial";
+import { adjust, place } from "../src/financial";
 import { hex, hmac } from "../src/core";
 import { links } from "../src/payments/fulfill";
 import { required } from "../src/core";
@@ -162,6 +162,27 @@ it.skipIf(!existsSync(browserPath))(
         await p.waitForSelector(".kpi-grid");
         await p.screenshot({ path: ".local/admin-fa.png", fullPage: true });
       }
+      const pending = await place(e, {
+        request_key: "browser-card", kind: "buy", plan_id: 1, subscription_id: null,
+        method: "card", discount: null, snapshot: "{}", amount: 100, telegram_id: 1,
+      });
+      await p.setViewportSize({ width: 382, height: 760 });
+      await p.locator("#admBurger").click();
+      await p.locator("aside").getByText("سفارش‌ها", { exact: true }).click();
+      const orderRow = p.locator(".orders-table tbody tr").filter({ hasText: pending.id });
+      await orderRow.getByRole("button", { name: "لغو سفارش" }).click();
+      await p.locator("dialog").getByRole("button", { name: "بله", exact: true }).click();
+      await orderRow.getByText("رد شده", { exact: true }).waitFor();
+      await orderRow.getByRole("button", { name: "حذف", exact: true }).click();
+      await p.locator("dialog").getByRole("button", { name: "بله", exact: true }).click();
+      await orderRow.waitFor({ state: "detached" });
+      await p.getByRole("button", { name: "حذف‌شده‌ها", exact: true }).click();
+      await orderRow.getByRole("button", { name: "بازیابی", exact: true }).click();
+      await p.locator(".adm-main-orders .empty").waitFor();
+      await p.getByRole("button", { name: "همه", exact: true }).click();
+      await orderRow.getByText("رد شده", { exact: true }).waitFor();
+      expect(await p.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await p.setViewportSize({ width: 1280, height: 800 });
       await p.selectOption("#lang", "en");
       await p.locator("aside").getByText("Panels", { exact: true }).click();
       await p

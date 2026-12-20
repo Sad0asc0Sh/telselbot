@@ -138,6 +138,23 @@ export async function adjust(e: Env, uid: number, delta: number, key: string) {
     );
   }
 }
+export async function cancelPendingCard(e: Env, id: string, now = Date.now()) {
+  const [result] = await e.DB.batch([
+    query(
+      e,
+      "UPDATE orders SET status='rejected',updated_at=? WHERE id=? AND status='pending' AND method='card'",
+      now,
+      id,
+    ),
+    query(
+      e,
+      "UPDATE discount_codes SET uses=uses-1 WHERE code=(SELECT discount FROM orders WHERE id=?) AND changes()=1",
+      id,
+    ),
+  ]);
+  return result.meta.changes === 1;
+}
+
 export async function settle(
   e: Env,
   id: string,

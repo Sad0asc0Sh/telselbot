@@ -14,7 +14,7 @@ import {
   type Panel,
   type Target,
 } from "../core";
-import { adjust } from "../financial";
+import { adjust, cancelPendingCard, getOrder } from "../financial";
 import { options, provider } from "../providers";
 import { publicDns } from "../providers/dn3ui";
 import {
@@ -173,13 +173,12 @@ const lists: Record<string, string> = {
     "SELECT c.*,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id) AS plan_count FROM categories c ORDER BY c.id DESC",
   plans: `SELECT p.*,c.name AS category_name,(SELECT json_group_array(json_object('panel_id',panel_id,'inbound_ids',json(inbound_ids),'group_ids',json(group_ids),'speed_mbps',speed_mbps,'reset_mode',reset_mode)) FROM plan_targets WHERE plan_id=p.id) targets FROM plans p LEFT JOIN categories c ON c.id=p.category_id ORDER BY p.id DESC`,
   users: `SELECT u.*,(SELECT COUNT(*) FROM subscriptions s WHERE s.telegram_id=u.telegram_id AND s.status IN ('active','pending_ip')) AS active_subs,(SELECT COUNT(*) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status='fulfilled') AS orders_count FROM users u ORDER BY u.telegram_id DESC`,
-  orders: `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id ORDER BY o.created_at DESC`,
   tickets: `SELECT t.*,u.name AS user_name,(SELECT body FROM ticket_messages m WHERE m.ticket_id=t.id ORDER BY m.id DESC LIMIT 1) AS last_body,(SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id=t.id) AS msg_count FROM tickets t LEFT JOIN users u ON u.telegram_id=t.telegram_id ORDER BY t.id DESC`,
   discounts: "SELECT * FROM discount_codes ORDER BY rowid DESC",
   audit: "SELECT * FROM audit_logs ORDER BY id DESC",
   broadcast: "SELECT * FROM broadcasts ORDER BY id DESC",
 };
-export async function adminRead(e: Env, key: string, id?: string, page = 0) {
+export async function adminRead(e: Env, key: string, id?: string, page = 0, archived = false) {
   const offset = integer(page, 0, 10000) * 40;
   if (key === "stats") {
     const now = Date.now();
@@ -310,9 +309,13 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0) {
       offset,
     );
   }
-  if (key === "orders" && id) {
-    const q = id.trim();
+  if (key === "orders") {
+    const q = id?.trim();
+    const select = `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id,o.archived_at FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.archived_at IS ${archived ? "NOT " : ""}NULL`;
+    if (!q)
+      return rows(e, `${select} ORDER BY ${archived ? "o.archived_at" : "o.created_at"} DESC,o.id DESC LIMIT 40 OFFSET ?`, offset);
     if (
+      !archived &&
       [
         "pending",
         "review",
@@ -325,14 +328,14 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0) {
     )
       return rows(
         e,
-        `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.status=? ORDER BY o.updated_at DESC LIMIT 40 OFFSET ?`,
+        `${select} AND o.status=? ORDER BY o.updated_at DESC,o.id DESC LIMIT 40 OFFSET ?`,
         q,
         offset,
       );
     const like = "%" + q + "%";
     return rows(
       e,
-      `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.id LIKE ? OR CAST(o.telegram_id AS TEXT) LIKE ? OR u.name LIKE ? ORDER BY o.created_at DESC LIMIT 40 OFFSET ?`,
+      `${select} AND (o.id LIKE ? OR CAST(o.telegram_id AS TEXT) LIKE ? OR u.name LIKE ?) ORDER BY o.created_at DESC,o.id DESC LIMIT 40 OFFSET ?`,
       like,
       like,
       like,
@@ -533,6 +536,28 @@ export async function adminWrite(e: Env, key: string, d: Data) {
         { parse_mode: "HTML" },
       );
       return { status: "messageSent" };
+    }
+    case "order_cancel": {
+      const id = field(d.id);
+      check(await cancelPendingCard(e, id), "busy", 409);
+      await notifyOrder(e, await getOrder(e, id)).catch(() => undefined);
+      return { status: "orderCancelled" };
+    }
+    case "order_archive":
+    case "order_restore": {
+      const now = key === "order_archive" ? Date.now() : null;
+      check(
+        await run(
+          e,
+          "UPDATE orders SET archived_at=CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(archived_at,?) END WHERE id=? AND status IN ('fulfilled','rejected')",
+          now,
+          now,
+          field(d.id),
+        ),
+        "orderArchiveUnavailable",
+        409,
+      );
+      return { status: key === "order_archive" ? "orderArchived" : "orderRestored" };
     }
     case "approve":
     case "reject":

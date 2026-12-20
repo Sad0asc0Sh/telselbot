@@ -765,17 +765,19 @@ async function adminBody() {
   // Refresh sidebar badge counts quietly
   api("stats").then((st) => (adminStats = st)).catch(() => undefined);
 
-  const queryParam = searchQ || filter;
+  const archivedOrders = k === "orders" && filter === "archived";
+  const queryParam = searchQ || (archivedOrders ? "" : filter);
   const items = await api(
-    k + "?page=" + page + (queryParam ? "&id=" + encodeURIComponent(queryParam) : ""),
+    k + "?page=" + page + (archivedOrders ? "&archived=1" : "") +
+      (queryParam ? "&id=" + encodeURIComponent(queryParam) : ""),
   );
 
   if (k === "orders") {
-    const tabs = ["", "review", "failed", "pending", "fulfilled", "rejected"];
+    const tabs = ["", "review", "failed", "pending", "paid", "processing", "fulfilled", "rejected", "archived"];
     return `<div class="seg-tabs">${tabs
       .map(
         (s) =>
-          `<button type="button" class="${filter === s && !searchQ ? "active" : ""}" ${attr(() => {
+          `<button type="button" class="${filter === s && (!searchQ || archivedOrders) ? "active" : ""}" ${attr(() => {
             filter = s;
             searchQ = "";
             page = 0;
@@ -788,7 +790,7 @@ async function adminBody() {
         page = 0;
         renderAdmin();
       }, "soft btn-sm")}</div>
-      <div class="card${items.length ? " orders-card" : ""}">${ordersTable(items)}</div>${pagerHtml(items.length)}`;
+      <div class="card${items.length ? " orders-card" : ""}">${ordersTable(items, true)}</div>${pagerHtml(items.length)}`;
   }
 
   if (k === "users") {
@@ -1028,7 +1030,7 @@ function pagerHtml(count) {
   }</div>`;
 }
 
-function ordersTable(list) {
+function ordersTable(list, manage = false) {
   if (!list.length) return empty();
   const columns = ["orderId", "user", "planName", "amount", "date", "status", "actions"].map(label);
   return `<div class="table-wrap orders-table-wrap"><table class="orders-table" role="table"><thead role="rowgroup"><tr role="row">${columns
@@ -1053,6 +1055,15 @@ function ordersTable(list) {
         }, "primary-soft btn-sm");
       if (o.status === "failed")
         actions += btn("retry", () => confirmDialog("retryHint", () => write("retry", { id: o.id })), "soft btn-sm");
+      if (manage) {
+        if (o.archived_at) {
+          actions += btn("restore", () => write("order_restore", { id: o.id }), "soft btn-sm");
+        } else if (["fulfilled", "rejected"].includes(o.status)) {
+          actions += btn("delete", () => confirmDialog("orderArchiveHint", () => write("order_archive", { id: o.id }), true), "danger btn-sm");
+        } else if (o.status === "pending" && o.method === "card") {
+          actions += btn("orderCancel", () => confirmDialog("orderCancelHint", () => write("order_cancel", { id: o.id }), true), "danger btn-sm");
+        }
+      }
       const values = [
         `<bdi dir="ltr" class="mono">${esc(o.id)}</bdi>`,
         `<strong><bdi>${esc(o.user_name || o.telegram_id)}</bdi></strong>`,

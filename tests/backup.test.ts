@@ -65,24 +65,28 @@ it("restores a pre-migration snapshot and assigns one quota to a legacy bundle",
     const doc = JSON.parse(
       await open(e, JSON.parse(file).encrypted, "store-snapshot-v1"),
     );
-    for (const [table, added] of [
-      ["panels", 1],
-      ["subscriptions", 2],
-      ["subscription_links", 4],
-    ] as const) {
+    const removeColumns = (table: string, added: number) => {
       const i = doc.tables.indexOf(table);
       doc.schema[i] = doc.schema[i].slice(0, -added);
       doc.data[i] = JSON.stringify(
         JSON.parse(doc.data[i]).map((data: unknown[]) => data.slice(0, -added)),
       );
+    };
+    const restoreFixture = async () => restore(e, JSON.stringify({
+      version: 1,
+      encrypted: await seal(e, JSON.stringify(doc), "store-snapshot-v1"),
+    }));
+    removeColumns("orders", 1);
+    await restoreFixture();
+    expect(await required(e, "SELECT archived_at FROM orders WHERE id=?", order.id)).toEqual({ archived_at: null });
+    for (const [table, added] of [
+      ["panels", 1],
+      ["subscriptions", 2],
+      ["subscription_links", 4],
+    ] as const) {
+      removeColumns(table, added);
     }
-    await restore(
-      e,
-      JSON.stringify({
-        version: 1,
-        encrypted: await seal(e, JSON.stringify(doc), "store-snapshot-v1"),
-      }),
-    );
+    await restoreFixture();
     expect(
       await required(
         e,

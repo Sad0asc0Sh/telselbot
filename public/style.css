@@ -555,6 +555,7 @@ dialog img.receipt-img {
   background: var(--primary-soft);
   color: var(--primary);
 }
+.adm-main-orders .seg-tabs { flex-wrap: wrap; }
 .pill-count {
   display: inline-grid;
   place-items: center;

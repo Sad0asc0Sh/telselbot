@@ -2,8 +2,8 @@ import { afterEach, it, expect, vi } from "vitest";
 import { env } from "./env";
 import { panels, seed } from "./panels";
 import { DAY, rows, required, run, user } from "../src/core";
-import { adjust, getOrder } from "../src/financial";
-import { checkout } from "../src/payments";
+import { adjust, getOrder, place } from "../src/financial";
+import { checkout, receipt } from "../src/payments";
 import { finalizePaidOrder, links, service } from "../src/payments/fulfill";
 import { activate, expireIpLeases } from "../src/services/dns";
 import { pollQuotas } from "../src/services/quota";
@@ -14,6 +14,7 @@ import { GiB, ThreeXUI } from "../src/providers/threexui";
 import { GB } from "../src/providers/dn3ui";
 import worker, { app } from "../src";
 import { restore, sendBackup } from "../src/services/backup";
+import { adminRead, adminWrite } from "../src/services/admin";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -26,6 +27,38 @@ async function store(bundle = true) {
   await saveSettings(e, { backup_enabled: false });
   return { e, ...mock };
 }
+it("cancels a pending card order once and archives completed orders without changing services or payments", async () => {
+  const { e } = await store();
+  await run(e, "INSERT INTO discount_codes(code,percent,max_uses,expires_at) VALUES('CARD',10,1,0)");
+  const pending = await place(e, {
+    request_key: "cancel-card", kind: "buy", plan_id: 1, subscription_id: null,
+    method: "card", discount: "CARD", snapshot: "{}", amount: 90, telegram_id: 1,
+  });
+  await expect(adminWrite(e, "order_archive", { id: pending.id })).rejects.toThrow("orderArchiveUnavailable");
+  const cancellations = await Promise.allSettled([
+    adminWrite(e, "order_cancel", { id: pending.id }),
+    adminWrite(e, "order_cancel", { id: pending.id }),
+  ]);
+  expect(cancellations.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+  expect((await getOrder(e, pending.id)).status).toBe("rejected");
+  expect(await required(e, "SELECT uses FROM discount_codes WHERE code='CARD'")).toEqual({ uses: 0 });
+  await expect(receipt(e, 1, pending.id, "late receipt", undefined, false)).rejects.toThrow("busy");
+
+  const completed = await checkout(e, 1, { method: "wallet", plan: 1, key: "archive-wallet" });
+  await expect(adminWrite(e, "order_cancel", { id: completed.id })).rejects.toThrow("busy");
+  await adminWrite(e, "order_archive", { id: completed.id });
+  expect(await adminRead(e, "orders", completed.id)).toEqual([]);
+  expect(await adminRead(e, "orders", completed.id, 0, true)).toEqual([
+    expect.objectContaining({ id: completed.id, archived_at: expect.any(Number), status: "fulfilled" }),
+  ]);
+  expect((await service(e, completed.id)).status).toBe("active");
+  expect(await rows(e, "SELECT order_id FROM transactions WHERE order_id=?", completed.id)).toEqual([{ order_id: completed.id }]);
+  await adminWrite(e, "order_restore", { id: completed.id });
+  expect(await adminRead(e, "orders", completed.id, 0, true)).toEqual([]);
+  expect(await adminRead(e, "orders", completed.id)).toEqual([
+    expect.objectContaining({ id: completed.id, archived_at: null }),
+  ]);
+});
 it("leaves a contended renewal paid until Cron can fulfill it without a second charge", async () => {
   const { e, calls } = await store();
   const sub = await checkout(e, 1, { method: "wallet", plan: 1, key: "new" });

@@ -236,6 +236,7 @@ app.get("/api/admin/:resource", async (c) =>
       c.req.param("resource"),
       c.req.query("id"),
       integer(c.req.query("page") || 0, 0, 10000),
+      c.req.query("archived") === "1",
     ),
   ),
 );

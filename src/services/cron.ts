@@ -17,7 +17,7 @@ import { toJalali } from "../utils/jalali";
 import { refreshStatus } from "./dns";
 import { meterUpdate } from "./quota";
 import { sendBackup } from "./backup";
-import { getOrder, settle } from "../financial";
+import { cancelPendingCard, getOrder, settle } from "../financial";
 import { finalizePaidOrder, notifyOrder } from "../payments/fulfill";
 async function saveCursor(e: Env, key: string, value: object) {
   await run(
@@ -260,20 +260,7 @@ async function pending(e: Env, s: Settings, now: number) {
     const o = await getOrder(e, row.id);
     if (o.method === "gateway")
       await settle(e, o.id, "gateway", false, o.amount, "timeout:" + o.id);
-    if (o.method === "card")
-      await e.DB.batch([
-        query(
-          e,
-          "UPDATE orders SET status='rejected',updated_at=? WHERE id=? AND status='pending'",
-          now,
-          o.id,
-        ),
-        query(
-          e,
-          "UPDATE discount_codes SET uses=uses-1 WHERE code=? AND changes()=1",
-          o.discount,
-        ),
-      ]);
+    if (o.method === "card") await cancelPendingCard(e, o.id, now);
   }
 }
 export async function scheduled(e: Env, now: number) {

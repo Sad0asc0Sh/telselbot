@@ -107,20 +107,27 @@ export async function restore(e: Env, file: string) {
     throw new Problem("invalid");
   }
   const schema = await columns(e);
-  const oldSchema = schema.map((cols, i) =>
+  const beforeArchive = schema.map((cols, i) =>
+    tables[i] === "orders" ? cols.filter((col) => col !== "archived_at") : cols,
+  );
+  const oldSchema = beforeArchive.map((cols, i) =>
     cols.slice(0, cols.length - (addedColumns[tables[i]] || 0)),
   );
-  const legacy = JSON.stringify(doc.schema) === JSON.stringify(oldSchema);
+  const savedSchema = JSON.stringify(doc.schema);
+  const legacy = savedSchema === JSON.stringify(oldSchema);
+  const match = [schema, beforeArchive, oldSchema].find(
+    (candidate) => savedSchema === JSON.stringify(candidate),
+  );
   check(
     doc.version === 1 &&
-      (legacy || JSON.stringify(doc.schema) === JSON.stringify(schema)) &&
+      match &&
       JSON.stringify(doc.tables) === JSON.stringify(tables) &&
       doc.data.length === tables.length,
   );
   // Database identifiers come exclusively from the local schema. The file contains only bound data.
   const inserts = tables.map((t, i) => {
     const value = doc.data[i];
-    const cols = (legacy ? oldSchema : schema)[i];
+    const cols = match[i];
     check(
       typeof value === "string" &&
         value.startsWith("[") &&
