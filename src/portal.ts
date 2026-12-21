@@ -430,8 +430,40 @@ const subByToken = (e: Env, token: string) =>
 const csrf = async (e: Env, token: string) =>
   hex(await hmac(e.ENCRYPTION_KEY, "dns:" + token));
 
+// Only the dedicated portal ingress may assert a client IP. A partial or
+// invalid assertion must not silently fall back to the proxy's own address.
+function portalEdge(c: C): { ip: string; origin: string } | null {
+  const key = c.req.header("X-Telsel-Edge-Key");
+  const address = c.req.header("X-Telsel-Client-IP");
+  if (key === undefined && address === undefined) return null;
+
+  const env = c.env as Env & {
+    PORTAL_EDGE_SECRET?: string;
+    PORTAL_EDGE_ORIGIN?: string;
+  };
+  const secret = env.PORTAL_EDGE_SECRET || "";
+  const origin = env.PORTAL_EDGE_ORIGIN || "";
+  check(
+    /^[a-f0-9]{64}$/.test(secret) &&
+      equal(key || "", secret) &&
+      address &&
+      origin.startsWith("https://") &&
+      new URL(c.req.url).origin === base(env),
+    "auth",
+    403,
+  );
+  const publicUrl = new URL(origin);
+  check(publicUrl.origin === origin, "auth", 403);
+  return { ip: ipAddress(address), origin };
+}
+
 export async function dnsIp(c: C) {
-  origin(c);
+  const edge = portalEdge(c);
+  if (edge) {
+    check(c.req.header("Origin") === edge.origin, "auth", 403);
+  } else {
+    origin(c);
+  }
   const e = c.env,
     token = c.req.param("token")!;
   check(
@@ -451,13 +483,13 @@ export async function dnsIp(c: C) {
     body && (body.ip === undefined || typeof body.ip === "string"),
     "badIP",
   );
-  check(!body.ip || on(s, "manual_ip"), "auth", 403);
+  check(!body.ip || (!edge && on(s, "manual_ip")), "auth", 403);
   return c.json(
     await activate(
       e,
       sub.id,
       integer(body.link_id),
-      body.ip || c.req.header("CF-Connecting-IP") || "",
+      edge?.ip || body.ip || c.req.header("CF-Connecting-IP") || "",
       body.hours === undefined ? 0 : integer(body.hours, 0, 168),
     ),
   );
@@ -1170,6 +1202,7 @@ ${
 }
 
 export async function portal(c: C) {
+  const edge = portalEdge(c);
   const e = c.env,
     token = c.req.param("token")!,
     ua = c.req.header("user-agent") || "";
@@ -1177,7 +1210,7 @@ export async function portal(c: C) {
     c.req.query("raw") !== "1" &&
     browser(ua, c.req.header("accept") || "", c.req.query("view"));
   const [sub, s] = await Promise.all([subByToken(e, token), settings(e)]);
-  const url = base(e) + "/s/" + token,
+  const url = (edge?.origin || base(e)) + "/s/" + token,
     bot = s.bot_username || e.BOT_USERNAME;
   const support =
     s.dsub_support_url ||
@@ -1266,14 +1299,14 @@ export async function portal(c: C) {
   }
   let detected = "";
   try {
-    detected = ipAddress(c.req.header("CF-Connecting-IP") || "");
+    detected = edge?.ip || ipAddress(c.req.header("CF-Connecting-IP") || "");
   } catch {
     /* No trusted client address. */
   }
   return c.html(
     renderPortalPage({
       lang,
-      s,
+      s: edge ? { ...s, manual_ip: "false" } : s,
       ua,
       subName: sub.name,
       subStatus: sub.status,
