@@ -8,13 +8,7 @@ import re
 import subprocess
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def public_ipv4(raw):
@@ -66,17 +60,18 @@ def main():
         if not re.fullmatch(r"[a-f0-9]{64}", secret):
             raise ValueError("invalid edge secret")
         url = "https://" + origin.netloc + "/api/edge/dns-leases?" + urllib.parse.urlencode({"ingress": ingress})
-        req = urllib.request.Request(url, headers={
-            "X-Telsel-Edge-Key": secret, "Accept": "application/json",
-            "Cache-Control": "no-cache",
-        })
-        client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        with client.open(req, timeout=5) as response:
-            if response.headers.get_content_type() != "application/json":
-                raise ValueError("invalid response type")
-            body = response.read(1048577)
-        if len(body) > 1048576:
-            raise ValueError("oversized snapshot")
+        # Use the system curl client with normal TLS verification. Store the
+        # header on stdin, not in the URL, environment or process arguments.
+        response = subprocess.run(
+            ["/usr/bin/curl", "-q", "--silent", "--show-error", "--fail",
+             "--max-time", "6", "--proto", "=https", "--max-filesize", "1048576",
+             "--config", "-", "--write-out", "\n%{content_type}", "--", url],
+            input=f'header = "X-Telsel-Edge-Key: {secret}"\nheader = "Accept: application/json"\nheader = "Cache-Control: no-cache"\n'.encode(),
+            capture_output=True, timeout=7, check=True,
+        )
+        body, _, mime = response.stdout.rpartition(b"\n")
+        if mime.split(b";", 1)[0].strip() != b"application/json" or len(body) > 1048576:
+            raise ValueError("invalid response type or size")
         commands, n = batch(json.loads(body), ingress, int(time.time() * 1000))
         subprocess.run(["/usr/sbin/nft", *(["--check"] if args.check else []), "-f", "-"],
                        input=commands, text=True, capture_output=True, timeout=4, check=True)
