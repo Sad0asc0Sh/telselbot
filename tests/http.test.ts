@@ -817,3 +817,55 @@ it("deletes unused plans and empty categories while guarding foreign-key depende
   expect(o.id).toBeTruthy();
 });
 
+
+it("exports only fresh trusted Kariz IP leases, and withdraws replacements, exhausted quotas, and disabled panels", async () => {
+  const { e, req, path, o } = await fixture();
+  const ingress = "8.8.4.4";
+  e.PORTAL_EDGE_ORIGIN = "https://edge.example:2096";
+  e.PORTAL_EDGE_SECRET = "e".repeat(64);
+  const auth = { "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET };
+  const url = "/api/edge/dns-leases?ingress=" + ingress;
+  expect((await req(url)).status).toBe(403);
+  expect((await req(url, { headers: { "X-Telsel-Edge-Key": "f".repeat(64) } })).status).toBe(403);
+  expect((await req(url.replace(ingress, "127.0.0.1"), { headers: auth })).status).toBe(400);
+  const feed = async () => {
+    const r = await req(url, { headers: auth });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Cache-Control")).toContain("no-store");
+    return await r.json() as { issued_at: number; leases: { ip: string; until: number }[] };
+  };
+  const html = await (await req(path + "?view=page")).text();
+  const csrf = html.match(/name="csrf" content="([^"]+)"/)![1];
+  const register = (ip: string, trusted: boolean) => req(path + "/dns-ip", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json", "X-CSRF-Token": csrf,
+      Origin: trusted ? e.PORTAL_EDGE_ORIGIN! : e.PUBLIC_URL,
+      ...(trusted ? { ...auth, "X-Telsel-Client-IP": ip } : { "CF-Connecting-IP": ip }),
+    },
+    body: JSON.stringify({ link_id: 1, hours: 24 }),
+  });
+  expect((await register("9.9.9.8", false)).status).toBe(200);
+  await run(e, "UPDATE panels SET dns_endpoints=? WHERE id=1", JSON.stringify({ dns: ingress, kariz: true }));
+  expect((await feed()).leases).toEqual([]); // old registrations were not verified at the edge
+  expect((await register("9.9.9.8", false)).status).toBe(403);
+  expect((await register("2001:4860:4860::8888", true)).status).toBe(400);
+  expect((await register("9.9.9.8", true)).status).toBe(200);
+  let snapshot = await feed();
+  expect(snapshot.leases).toEqual([{ ip: "9.9.9.8", until: snapshot.issued_at + 30000 }]);
+  expect((await register("1.1.1.2", true)).status).toBe(200);
+  snapshot = await feed();
+  expect(snapshot.leases.map(x => x.ip)).toEqual(["1.1.1.2"]);
+  await run(e, "UPDATE subscription_links SET ip_expires_at=? WHERE id=1", Date.now()-1);
+  expect((await feed()).leases).toEqual([]);
+  await run(e, "UPDATE subscription_links SET ip_expires_at=0,metered_bytes=? WHERE id=1", 21474836480);
+  expect((await feed()).leases).toEqual([]);
+  await run(e, "UPDATE subscription_links SET metered_bytes=0 WHERE id=1");
+  expect((await feed()).leases).toHaveLength(1);
+  await run(e, "UPDATE users SET banned=1 WHERE telegram_id=1");
+  expect((await feed()).leases).toHaveLength(0);
+  await run(e, "UPDATE users SET banned=0 WHERE telegram_id=1");
+  await run(e, "UPDATE panels SET enabled=0 WHERE id=1");
+  expect((await feed()).leases).toEqual([]);
+  expect(JSON.stringify(snapshot)).not.toContain(o.id);
+});

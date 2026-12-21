@@ -235,7 +235,13 @@ function publicHost(host: string) {
     )
   );
 }
-export function publicDns(input: unknown): PublicDns {
+export function tunnelIPv4(value: string): boolean {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(value) || !publicHost(value)) return false;
+  const octets = value.split(".");
+  return octets.every((x) => String(+x) === x && +x <= 255) &&
+    !value.startsWith("192.0.0.") && !value.startsWith("192.88.99.");
+}
+export function publicDns(input: unknown): PublicDns & { kariz?: true } {
   check(
     input && typeof input === "object" && !Array.isArray(input),
     "badDnsEndpoint",
@@ -295,6 +301,11 @@ export function publicDns(input: unknown): PublicDns {
         : key === "doh"
           ? url.href
           : protocol + "//" + url.host;
+  }
+  if ((input as Record<string, unknown>).kariz === true) {
+    check(result.dns && tunnelIPv4(result.dns) && !result.dot && !result.doh && !result.doq,
+      "badTunnelDnsEndpoint");
+    return { ...result, kariz: true };
   }
   return result;
 }

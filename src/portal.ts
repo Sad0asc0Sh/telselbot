@@ -547,6 +547,7 @@ export async function dnsIp(c: C) {
       integer(body.link_id),
       edge?.ip || body.ip || c.req.header("CF-Connecting-IP") || "",
       body.hours === undefined ? 0 : integer(body.hours, 0, 168),
+      !!edge,
     ),
   );
 }

@@ -1175,7 +1175,8 @@ async function editor(k, x) {
       input("dns_public_dot", "DoT", ingress.dot, "text", false, 'dir="ltr"') +
       input("dns_public_doh", "DoH", ingress.doh, "url", false, 'dir="ltr"') +
       input("dns_public_doq", "DoQ", ingress.doq, "text", false, 'dir="ltr"') +
-      "</div></fieldset>" +
+      "</div>" + input("dns_kariz", "karizDns", ingress.kariz === true, "checkbox") +
+      `<p class="field-hint">${label("karizDnsHint")}</p></fieldset>` +
       input("token", "token", "", "password", !x.id, 'autocomplete="new-password" dir="ltr"') +
       `<small class="field-hint">${label(x.id ? "secretHint" : "https")}</small>`;
   }
@@ -1218,6 +1219,7 @@ async function editor(k, x) {
           dot: d.dns_public_dot,
           doh: d.dns_public_doh,
           doq: d.dns_public_doq,
+          kariz: !!d.dns_kariz,
         };
       if (k === "discounts")
         data.expires_at = d.expires_at ? Date.parse(d.expires_at) : 0;
