@@ -25,16 +25,11 @@ if (pair) {
   setTimeout(poll, 1500);
 }
 
-const resetForm = document.querySelector("#portal-reset");
-if (resetForm) {
-  const reset = /^#reset=([A-Za-z0-9_-]{43})$/.exec(location.hash);
-  if (reset) {
-    history.replaceState(null, "", location.pathname);
-    resetForm.elements.namedItem("token").value = reset[1];
-    document.querySelector("#portal-sign-in").hidden = true;
-    resetForm.hidden = false;
-  }
-}
+document.querySelector("[data-pair-start]")?.addEventListener("submit", (event) => {
+  const submit = event.currentTarget.querySelector("button[type=submit]");
+  if (submit.disabled) { event.preventDefault(); return; }
+  submit.disabled = true;
+});
 
 const labels = JSON.parse(document.body.dataset.labels || "{}");
 const out = document.querySelector("output");

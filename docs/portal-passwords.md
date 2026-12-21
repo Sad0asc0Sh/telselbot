@@ -11,3 +11,7 @@
 Deploy migration `0005_portal_pairings.sql` before deploying the Worker that includes this feature. The existing `PORTAL_PASSWORDS=1` and Nginx `/s/<alias>/access` POST rule already enable the route; no new server port, bot webhook, or DNS change is needed.
 
 On Windows, open the short portal address and click **ورود با تأیید تلگرام**. Scan the QR on the phone and compare the four digits before approving in the bot. The digits are only a visual check, never a credential. Only the owner can approve. The initiating browser alone can redeem the five-minute request, once. Login stays active for the existing twelve-hour session. The old password and reset modes are still available. Pending approvals are not included in backup snapshots.
+
+## Current: Telegram approval only
+
+The previous password setup and recovery forms and handlers are retired. To sign in, click **ورود با تأیید تلگرام**. The bot privately sends the owner the exact number shown in the browser and two buttons, approve or decline. Compare the digits before approval. QR is a fallback and resolves to the *same* pending request. Only one live request is allowed per subscription, so refreshing cannot create a second notification with different digits. If needed, decline the old request on the phone to start again. Existing browser sessions and VPN URLs are unchanged. The Worker build applies migration `0006_portal_pairing_subscription_index.sql` before deployment.

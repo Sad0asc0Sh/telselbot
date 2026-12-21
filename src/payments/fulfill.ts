@@ -529,12 +529,12 @@ export async function notifyOrder(e: Env, o: Order) {
   const buttons: Button[][] = [
     [urlBtn("🌐 " + t.subscription, portalUrl, "primary")],
     [
-      copyBtn("📋 " + t.copy, url),
+      copyBtn(u.lang === "fa" ? "کپی لینک اتصال VPN" : "Copy VPN import URL", url),
       btn("📦 " + t.services, "service:" + sub.id),
     ],
   ];
-  if (access && !access.configured)
-    buttons.push([btn(u.lang === "fa" ? "فعال‌سازی رمز پنل" : "Set portal password", "pw:" + sub.id)]);
+  if (access)
+    buttons.push([copyBtn(u.lang === "fa" ? "کپی آدرس کوتاه پنل" : "Copy short portal address", access.url)]);
   if (hasDns)
     buttons.push([urlBtn("📡 " + t.activate, portalUrl, "success")]);
   return send(e, o.telegram_id, body, buttons, undefined, {

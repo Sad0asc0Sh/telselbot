@@ -42,8 +42,8 @@ import { ticket, messages, setTicketStatus } from "../services/tickets";
 import { options } from "../providers";
 import { sharedUsage, usage } from "../portal";
 import { metered } from "../services/quota";
-import { issuePortalLink, portalPasswordEnabled, shortPortal } from "../services/portal-access";
-import { approvePair, inspectPair } from "../services/portal-pair";
+import { portalPasswordEnabled, shortPortal } from "../services/portal-access";
+import { approvePair, cancelPair, inspectPair } from "../services/portal-pair";
 import { GiB } from "../providers/threexui";
 import { GB } from "../providers/dn3ui";
 import {
@@ -758,7 +758,7 @@ async function handle(
     );
   }
 
-  if (action === "pairInfo" || action === "pairOK") {
+  if (action === "pairInfo" || action === "pairOK" || action === "pairNo") {
     check(portalPasswordEnabled(e), "missing", 404);
     if (action === "pairInfo") {
       const pair = await inspectPair(e, a, uid);
@@ -766,10 +766,12 @@ async function handle(
         isFa
           ? `کد روی مرورگر: <code>${pair.display_code}</code>\nفقط اگر خودتان همین حالا در مرورگر درخواست دادید و کد یکی است، ورود را تأیید کنید.`
           : `Browser code: <code>${pair.display_code}</code>\nApprove only if you started this login and the code matches.`,
-        [[btn(isFa ? "تأیید ورود" : "Approve sign-in", "pairOK:" + a, "success")]],
+        [[btn(isFa ? "تأیید ورود" : "Approve sign-in", "pairOK:" + a, "success"), btn(isFa ? "رد درخواست" : "Decline", "pairNo:" + a, "danger")]],
         { fresh: true, protect_content: true, inline: true },
       );
-    } else if (cb && (await approvePair(e, a, uid))) {
+    } else if (action === "pairNo" && cb && (await cancelPair(e, a, uid))) {
+      return say(isFa ? "درخواست ورود رد شد." : "Sign-in declined.");
+    } else if (action === "pairOK" && cb && (await approvePair(e, a, uid))) {
       return say(isFa ? "ورود تأیید شد. به مرورگر برگردید." : "Sign-in approved. Return to your browser.");
     }
     return say(isFa
@@ -777,16 +779,9 @@ async function handle(
       : "This request is unavailable, expired, or already approved.");
   }
 
-  if (action === "pw") {
-    const link = await issuePortalLink(e, a, uid);
-    return say(
-      isFa
-        ? "🔑 این لینک فعال‌سازی یا بازیابی تا ۱۵ دقیقه معتبر است و فقط یک بار کار می‌کند."
-        : "🔑 This setup or recovery link expires in 15 minutes and can be used once.",
-      [[urlBtn(isFa ? "تنظیم رمز پنل" : "Set portal password", link, "primary")]],
-      { nav: backTo("service:" + a), fresh: true, protect_content: true, inline: true },
-    );
-  }
+  if (action === "pw") return say(isFa
+    ? "ورود با رمز حذف شد. از «سرویس‌های من» آدرس پنل را باز کنید."
+    : "Password sign-in was removed. Open the portal from My Services.");
 
   if (action === "inq" || action === "service" || action === "renew" || action === "mode") {
     const sub = await service(e, a);
@@ -920,13 +915,13 @@ async function handle(
         ...(sub.trial ? [] : [btn("🔄 " + t.renew, "renew:" + a, "success")]),
       ],
       [
-        copyBtn("📋 " + t.copy, url),
+        copyBtn(isFa ? "کپی لینک اتصال VPN" : "Copy VPN import URL", url),
         btn("🔍 " + t.inquiry, "inq:" + a),
       ],
       ...(ls.some((x) => x.kind === "dn3-ui")
         ? [[urlBtn("📡 " + t.activate, portalUrl, "success")]]
         : []),
-      ...(access ? [[btn(isFa ? "فعال‌سازی یا بازیابی رمز" : "Set or reset portal password", "pw:" + sub.id)]] : []),
+      ...(access ? [[copyBtn(isFa ? "کپی آدرس کوتاه پنل" : "Copy short portal address", access.url)]] : []),
       ...(manage ? [[btn("🗑 " + t.delete, "askdel:" + a, "danger")]] : []),
     ];
     return say(body, buttons, {

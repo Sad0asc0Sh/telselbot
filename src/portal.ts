@@ -1220,7 +1220,7 @@ export async function portal(c: C) {
   const alias = shortAlias(token);
   const managed = alias ? await aliasAccess(e, token) : null;
   const session = managed ? await portalSession(c, managed) : null;
-  if (alias && (!session || c.req.query("recover") === "1"))
+  if (alias && !session)
     return portalLoginView(c, token);
   const page = alias || (
     c.req.query("raw") !== "1" &&

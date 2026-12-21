@@ -3,9 +3,9 @@ import { getCookie, setCookie } from "hono/cookie";
 import qrcode from "qrcode-generator";
 import { settings } from "../config/settings-schema";
 import { redeemPair, startPair } from "./portal-pair";
+import { btn, send } from "../telegram/api";
 import {
   check,
-  encoder,
   equal,
   hex,
   hmac,
@@ -25,10 +25,6 @@ const sessionSeconds = 12 * 60 * 60;
 interface Access {
   subscription_id: string;
   alias: string;
-  password_salt: string | null;
-  password_hash: string | null;
-  reset_hash: string | null;
-  reset_until: number;
   session_hash: string | null;
   session_until: number;
 }
@@ -58,41 +54,14 @@ export async function shortPortal(e: Env, id: string) {
   check(a, "portal_unavailable", 503);
   return {
     url: subscriptionBase(e) + path(a.alias),
-    configured: !!a.password_hash,
   };
-}
-
-export async function issuePortalLink(e: Env, id: string, uid: number) {
-  const owner = await one<{ id: string }>(
-    e,
-    `SELECT s.id FROM subscriptions s JOIN users u ON u.telegram_id=s.telegram_id
-      WHERE s.id=? AND s.telegram_id=? AND u.banned=0 AND s.status NOT IN ('deleted','processing')`,
-    id,
-    uid,
-  );
-  check(owner, "missing", 404);
-  const a = await shortPortal(e, id);
-  check(a, "missing", 404);
-  const token = random(32),
-    now = Date.now();
-  const changed = await run(
-    e,
-    "UPDATE portal_access SET reset_hash=?, reset_until=?, issued_at=? WHERE subscription_id=? AND issued_at<=?",
-    await digest(e, "reset", token),
-    now + 15 * 60_000,
-    now,
-    id,
-    now - 60_000,
-  );
-  check(changed === 1, "slow", 429);
-  return a.url + "?recover=1#reset=" + token;
 }
 
 export async function aliasAccess(e: Env, alias: string) {
   if (!shortAlias(alias)) return null;
-  return one<Access & { sub_token: string }>(
+  return one<Access & { sub_token: string; telegram_id: number; lang: string }>(
     e,
-    `SELECT a.*,s.sub_token FROM portal_access a JOIN subscriptions s ON a.subscription_id=s.id
+    `SELECT a.*,s.sub_token,s.telegram_id,u.lang FROM portal_access a JOIN subscriptions s ON a.subscription_id=s.id
       JOIN users u ON u.telegram_id=s.telegram_id
       WHERE a.alias=? AND u.banned=0 AND s.status NOT IN ('deleted','processing')`,
     alias,
@@ -116,25 +85,6 @@ export async function portalSession(c: C, a: Access) {
   return equal(hash, a.session_hash || "") ? hash : null;
 }
 
-async function passwordHash(e: Env, password: string, salt: string) {
-  const secret = await hmac(e.ENCRYPTION_KEY, "portal:password:" + password);
-  const key = await crypto.subtle.importKey("raw", secret, "PBKDF2", false, [
-    "deriveBits",
-  ]);
-  return hex(
-    await crypto.subtle.deriveBits(
-      {
-        name: "PBKDF2",
-        hash: "SHA-256",
-        salt: encoder.encode(salt),
-        iterations: 100_000,
-      },
-      key,
-      256,
-    ),
-  );
-}
-
 export function portalLoginView(c: C, alias: string, failed = false) {
   const root = path(alias); // Alias is constrained to the safe route alphabet.
   const bot = c.env.BOT_USERNAME;
@@ -151,36 +101,58 @@ export function portalLoginView(c: C, alias: string, failed = false) {
   button{background:#1748b6;color:white;border:0;border-radius:.5rem;cursor:pointer}
   input{border:1px solid #8795a9;border-radius:.5rem}p{line-height:1.6}</style></head>
   <body><main><h1>پنل اشتراک</h1><p>کد اشتراک: <bdi>${alias}</bdi></p>
-  ${failed ? '<p role="alert">ورود انجام نشد. رمز را بررسی کنید یا از ربات لینک تازه بگیرید.</p>' : ""}
+  ${failed ? '<p role="alert">این درخواست معتبر نیست. دوباره از آدرس پنل شروع کنید.</p>' : ""}
   ${
     portalPasswordEnabled(c.env)
-      ? `<form action="${root}/access" method="post">
+      ? `<form data-pair-start action="${root}/access" method="post">
   <input type="hidden" name="mode" value="pair"><button type="submit">ورود با تأیید تلگرام</button>
-  </form>`
+  </form><p>درخواست به‌صورت خودکار به تلگرام صاحب اشتراک می‌آید. روی این دستگاه نیازی به تلگرام ندارید.</p>`
       : ""
   }
-  <form id="portal-sign-in" action="${root}/access" method="post">
-  <input type="hidden" name="mode" value="login">
-  <label>رمز پنل <input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
-  <button type="submit">ورود</button></form>
-  <form id="portal-reset" hidden action="${root}/access" method="post">
-  <input type="hidden" name="mode" value="reset"><input type="hidden" name="token">
-  <label>رمز جدید، حداقل ۱۵ کاراکتر <input type="password" name="password" required minlength="15" maxlength="128" autocomplete="new-password"></label>
-  <label>تکرار رمز <input type="password" name="confirm" required minlength="15" maxlength="128" autocomplete="new-password"></label>
-  <button type="submit">ذخیرهٔ رمز جدید</button></form>
-  <p>اگر ورود با رمز را ترجیح می‌دهید، در ${recovery} سرویس را باز کنید و «فعال‌سازی یا بازیابی رمز» را بزنید.</p>
+  <p>برای پیداکردن آدرس اشتراک، به ${recovery} بروید.</p>
   </main><script type="module" src="/portal.js"></script></body></html>`,
     failed ? 400 : 200,
   );
 }
 
-async function pairView(c: C, a: Access) {
+async function pairView(
+  c: C,
+  a: Access & { telegram_id: number; lang: string },
+) {
   const s = await settings(c.env);
   const bot = s.bot_username || c.env.BOT_USERNAME || "";
   check(/^[A-Za-z0-9_]{5,32}$/.test(bot), "setup", 503);
-  const { challenge, browserSecret, code } = await startPair(
+  const pair = await startPair(c.env, a.subscription_id);
+  if (!pair)
+    return c.html(
+      `<!doctype html><html lang="fa" dir="rtl"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>درخواست ورود فعال است</title><p>یک درخواست ورود فعال دارید. به همان تب برگردید یا در تلگرام درخواست را رد کنید و دوباره شروع کنید.</p>
+    <a href="${path(a.alias)}">بازگشت به پنل</a></html>`,
+      409,
+    );
+  const { challenge, browserSecret, code } = pair;
+  const fa = a.lang === "fa";
+  const delivered = await send(
     c.env,
-    a.subscription_id,
+    a.telegram_id,
+    fa
+      ? `درخواست ورود به پنل <code>${a.alias}</code>\nعدد روی مرورگر: <code>${code}</code>\nاگر خودتان درخواست دادید و عدد یکی است، تأیید کنید. در غیر این صورت «رد درخواست» را بزنید.`
+      : `Portal <code>${a.alias}</code> sign-in request\nBrowser number: <code>${code}</code>\nApprove only if you started this request and the number matches. Otherwise decline.`,
+    [
+      [
+        btn(
+          fa ? "تأیید ورود" : "Approve sign-in",
+          "pairOK:" + challenge,
+          "success",
+        ),
+        btn(fa ? "رد درخواست" : "Decline", "pairNo:" + challenge, "danger"),
+      ],
+    ],
+    undefined,
+    { parse_mode: "HTML", protect_content: true },
+  ).then(
+    () => true,
+    () => false,
   );
   const root = path(a.alias);
   const link = "https://t.me/" + bot + "?start=pair_" + challenge;
@@ -194,9 +166,11 @@ async function pairView(c: C, a: Access) {
     p{line-height:1.7}strong{font-size:2rem;letter-spacing:.25em}
     img{display:block;margin:1rem auto}a{display:block;margin:.7rem} [hidden]{display:none}</style></head>
     <body><main id="portal-pair" data-challenge="${challenge}" data-browser-secret="${browserSecret}" data-action="${root}/access" data-done="${root}">
-    <h1>تأیید ورود</h1><p>با گوشی کد QR را اسکن کنید. در ربات بررسی کنید عدد زیر یکی است، بعد «تأیید ورود» را بزنید.</p>
-    <strong dir="ltr">${code}</strong><img src="${qr.createDataURL(4, 16)}" alt="کد QR برای بازکردن درخواست در تلگرام">
-    <a href="${link}" target="_blank" rel="noopener noreferrer">باز کردن ربات (اگر روی همین دستگاه است)</a>
+    <h1>تأیید ورود</h1><p>${delivered ? "درخواست به تلگرام گوشی ارسال شد. اگر عدد زیر با پیام ربات یکی است، «تأیید ورود» را بزنید." : "ارسال خودکار تأیید نشد. با گوشی کد QR را اسکن و عدد را در ربات تطبیق دهید."}</p>
+    <strong dir="ltr">${code}</strong>
+    <details${delivered ? "" : " open"}><summary>اگر پیام نیامد: ورود با QR</summary>
+    <img src="${qr.createDataURL(4, 16)}" alt="کد QR برای بازکردن درخواست در تلگرام">
+    <a href="${link}" target="_blank" rel="noopener noreferrer">باز کردن همان درخواست در ربات</a></details>
     <p id="pair-status" aria-live="polite">منتظر تأیید در تلگرام… این درخواست ۵ دقیقه اعتبار دارد.</p>
     <a href="${root}">بازگشت و شروع دوباره</a>
     <noscript>برای دریافت تأیید ورود، جاوااسکریپت مرورگر باید فعال باشد.</noscript>
@@ -231,8 +205,12 @@ export async function portalAccessPost(
   const raw = await c.req.text();
   check(raw.length <= 4096, "large", 413);
   const body = new URLSearchParams(raw);
-  const mode = body.get("mode"),
-    password = body.get("password") || "";
+  const mode = body.get("mode");
+  check(
+    mode === "pair" || mode === "pair-poll" || mode === "logout",
+    "invalid",
+    400,
+  );
   if (mode !== "pair-poll")
     await rate(e, "portal:ip:" + (await digest(e, "ip", ip)), 25, 60);
   const a = await aliasAccess(e, alias);
@@ -273,57 +251,5 @@ export async function portalAccessPost(
     });
     return c.redirect(path(alias), 303);
   }
-  if (password.length < 15 || password.length > 128)
-    return portalLoginView(c, alias, true);
-  const session = random(32),
-    sessionHash = await digest(e, "session", session);
-  let changed = 0;
-  if (mode === "reset") {
-    const token = body.get("token") || "";
-    if (
-      body.get("confirm") !== password ||
-      !tokenPattern.test(token) ||
-      a.reset_until <= now ||
-      !equal(await digest(e, "reset", token), a.reset_hash || "")
-    )
-      return portalLoginView(c, alias, true);
-    const salt = random(18),
-      hash = await passwordHash(e, password, salt);
-    changed = await run(
-      e,
-      `UPDATE portal_access
-      SET password_salt=?, password_hash=?, reset_hash=NULL, reset_until=0, session_hash=?, session_until=?
-      WHERE subscription_id=? AND reset_hash=? AND reset_until>?`,
-      salt,
-      hash,
-      sessionHash,
-      now + sessionSeconds * 1000,
-      a.subscription_id,
-      a.reset_hash,
-      Date.now(),
-    );
-  } else if (mode === "login") {
-    await rate(e, "portal:account:" + a.subscription_id, 12, 900);
-    if (
-      !a.password_salt ||
-      !equal(
-        await passwordHash(e, password, a.password_salt),
-        a.password_hash || "",
-      )
-    )
-      return portalLoginView(c, alias, true);
-    changed = await run(
-      e,
-      `UPDATE portal_access SET session_hash=?, session_until=?
-      WHERE subscription_id=? AND password_salt=? AND password_hash=?`,
-      sessionHash,
-      now + sessionSeconds * 1000,
-      a.subscription_id,
-      a.password_salt,
-      a.password_hash,
-    );
-  }
-  if (changed !== 1) return portalLoginView(c, alias, true);
-  setPortalSession(c, alias, session);
-  return c.redirect(path(alias), 303);
+  return portalLoginView(c, alias, true);
 }
