@@ -19,7 +19,7 @@ import { toJalali } from "../utils/jalali";
 import { refreshStatus } from "./dns";
 import { metered, meterUpdate } from "./quota";
 import { sendBackup } from "./backup";
-import { shortPortal } from "./portal-access";
+import { expirePortalSession, shortPortal } from "./portal-access";
 import { cancelPendingCard, getOrder, settle } from "../financial";
 import { finalizePaidOrder, notifyOrder } from "../payments/fulfill";
 async function saveCursor(e: Env, key: string, value: object) {
@@ -194,6 +194,7 @@ async function lifetime(e: Env, s: Settings, now: number) {
             l.id,
           ),
           refreshStatus(e, l.subscription_id),
+          expirePortalSession(e, l.subscription_id),
         ]);
       } finally {
         await run(

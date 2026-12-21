@@ -27,6 +27,7 @@ import { checkout, review } from "../payments";
 import { saveSettings, settings, schema } from "../config/settings-schema";
 import { dict, languages, updateLanguage } from "../i18n";
 import { setMenuButton } from "../telegram/api";
+import { expirePortalSession } from "./portal-access";
 import { ticket, messages, setTicketStatus } from "./tickets";
 import { toJalaliMonthDay, tehranDayStart } from "../utils/jalali";
 import { DAY } from "../core";
@@ -423,7 +424,10 @@ export async function removeService(e: Env, sid: string) {
         l.id,
       );
     }
-    await run(e, "UPDATE subscriptions SET status='deleted' WHERE id=?", sid);
+    await e.DB.batch([
+      query(e, "UPDATE subscriptions SET status='deleted' WHERE id=?", sid),
+      expirePortalSession(e, sid),
+    ]);
   } finally {
     await run(
       e,

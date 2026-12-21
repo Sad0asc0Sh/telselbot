@@ -21,6 +21,7 @@ import {
   type Dn3UI,
 } from "../providers/dn3ui";
 import { metered, meterUpdate, reconcileQuota } from "./quota";
+import { expirePortalSession } from "./portal-access";
 import { lockLinks, unlockLinks } from "./subscriptions";
 export const ipHours = [1, 6, 24, 168];
 const reclaimable = (c: DnsClient) =>
@@ -84,6 +85,7 @@ async function reclaim(
             old.id,
           ),
       refreshStatus(e, old.subscription_id),
+      expirePortalSession(e, old.subscription_id),
     ]);
   } finally {
     await run(
@@ -268,6 +270,7 @@ export async function expireIpLeases(e: Env, now: number) {
             id,
           ),
           refreshStatus(e, sub),
+          expirePortalSession(e, sub),
         ]);
       } finally {
         await unlockLinks(e, sub);

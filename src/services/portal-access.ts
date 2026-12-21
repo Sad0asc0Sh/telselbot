@@ -11,6 +11,7 @@ import {
   hex,
   hmac,
   one,
+  query,
   random,
   rate,
   run,
@@ -21,13 +22,24 @@ import {
 
 const aliasPattern = /^[A-Za-z0-9_-]{11}$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
-const sessionSeconds = 12 * 60 * 60;
+const SUBSCRIPTION_SESSION = -1;
+const EXPIRED_SESSION_SECONDS = 15 * 60;
+const MAX_COOKIE_SECONDS = 400 * 24 * 60 * 60;
 
 interface Access {
   subscription_id: string;
   alias: string;
   session_hash: string | null;
   session_until: number;
+}
+
+export interface PortalAccess extends Access {
+  sub_token: string;
+  telegram_id: number;
+  lang: string;
+  sub_status: string;
+  sub_open_end: number;
+  sub_expires_at: number | null;
 }
 
 type C = Context<App>;
@@ -60,12 +72,64 @@ export async function shortPortal(e: Env, id: string) {
 
 export async function aliasAccess(e: Env, alias: string) {
   if (!shortAlias(alias)) return null;
-  return one<Access & { sub_token: string; telegram_id: number; lang: string }>(
+  return one<PortalAccess>(
     e,
-    `SELECT a.*,s.sub_token,s.telegram_id,u.lang FROM portal_access a JOIN subscriptions s ON a.subscription_id=s.id
+    `SELECT a.*,s.sub_token,s.telegram_id,s.status AS sub_status,u.lang,
+      COALESCE((
+        SELECT MAX(CASE
+          WHEN (l.status IN ('active','pending_ip') AND l.expires_at=0)
+            OR (l.status='active' AND l.expires_at<0)
+          THEN 1 ELSE 0 END)
+        FROM subscription_links l
+        WHERE l.subscription_id=s.id AND l.status!='deleted'
+      ),0) AS sub_open_end,
+      (
+        SELECT MAX(l.expires_at)
+        FROM subscription_links l
+        WHERE l.subscription_id=s.id AND l.status IN ('active','pending_ip') AND l.expires_at>0
+      ) AS sub_expires_at
+      FROM portal_access a JOIN subscriptions s ON a.subscription_id=s.id
       JOIN users u ON u.telegram_id=s.telegram_id
       WHERE a.alias=? AND u.banned=0 AND s.status NOT IN ('deleted','processing')`,
     alias,
+  );
+}
+
+export const expirePortalSession = (e: Env, subscriptionId: string) =>
+  query(
+    e,
+    `UPDATE portal_access SET session_hash=NULL, session_until=0
+     WHERE subscription_id=?
+       AND (
+         EXISTS(SELECT 1 FROM subscriptions WHERE id=? AND status='deleted')
+         OR (session_until=? AND EXISTS(SELECT 1 FROM subscriptions WHERE id=? AND status='expired'))
+       )`,
+    subscriptionId,
+    subscriptionId,
+    SUBSCRIPTION_SESSION,
+    subscriptionId,
+  );
+
+function subscriptionActive(a: PortalAccess, now: number) {
+  if (a.sub_status === "expired") return false;
+  if (a.sub_open_end) return true;
+  return a.sub_expires_at !== null && a.sub_expires_at > now;
+}
+
+function sessionCookieMaxAge(a: PortalAccess, sessionUntil: number, now: number) {
+  if (sessionUntil === SUBSCRIPTION_SESSION) {
+    if (a.sub_open_end) return MAX_COOKIE_SECONDS;
+    if (a.sub_expires_at !== null && a.sub_expires_at > now) {
+      return Math.min(
+        MAX_COOKIE_SECONDS,
+        Math.max(1, Math.ceil((a.sub_expires_at - now) / 1000)),
+      );
+    }
+    return 0;
+  }
+  return Math.min(
+    MAX_COOKIE_SECONDS,
+    Math.max(0, Math.ceil((sessionUntil - now) / 1000)),
   );
 }
 
@@ -78,12 +142,64 @@ export async function legacyPortalRedirect(e: Env, token: string) {
   );
 }
 
-export async function portalSession(c: C, a: Access) {
+export async function portalSession(
+  c: C,
+  a: PortalAccess,
+  options: { refresh?: boolean } = {},
+) {
   const value = getCookie(c, cookie);
-  if (!value || !tokenPattern.test(value) || a.session_until <= Date.now())
+  if (!value) return null;
+  const clear = () => {
+    if (options.refresh) clearPortalSession(c, a.alias);
     return null;
+  };
+  if (!tokenPattern.test(value) || !a.session_hash) return clear();
   const hash = await digest(c.env, "session", value);
-  return equal(hash, a.session_hash || "") ? hash : null;
+  if (!equal(hash, a.session_hash)) return clear();
+  const now = Date.now();
+  const active = subscriptionActive(a, now);
+  if (a.session_until === SUBSCRIPTION_SESSION) {
+    if (!active) {
+      await run(
+        c.env,
+        "UPDATE portal_access SET session_hash=NULL, session_until=0 WHERE subscription_id=? AND session_hash=? AND session_until=?",
+        a.subscription_id,
+        hash,
+        SUBSCRIPTION_SESSION,
+      );
+      return clear();
+    }
+    if (options.refresh) {
+      const maxAge = sessionCookieMaxAge(a, SUBSCRIPTION_SESSION, now);
+      if (maxAge > 0) setPortalSession(c, a.alias, value, maxAge);
+    }
+    return hash;
+  }
+  if (a.session_until <= now) {
+    if (a.session_until > 0)
+      await run(
+        c.env,
+        "UPDATE portal_access SET session_hash=NULL, session_until=0 WHERE subscription_id=? AND session_hash=? AND session_until=?",
+        a.subscription_id,
+        hash,
+        a.session_until,
+      );
+    return clear();
+  }
+  if (active && options.refresh) {
+    const promoted = await run(
+      c.env,
+      "UPDATE portal_access SET session_until=? WHERE subscription_id=? AND session_hash=? AND session_until=?",
+      SUBSCRIPTION_SESSION,
+      a.subscription_id,
+      hash,
+      a.session_until,
+    );
+    const nextUntil = promoted === 1 ? SUBSCRIPTION_SESSION : a.session_until;
+    const maxAge = sessionCookieMaxAge(a, nextUntil, now);
+    if (maxAge > 0) setPortalSession(c, a.alias, value, maxAge);
+  }
+  return hash;
 }
 
 export async function portalLoginView(c: C, alias: string, failed = false) {
@@ -137,8 +253,8 @@ async function pairView(
     c.env,
     a.telegram_id,
     fa
-      ? `درخواست ورود به پنل <code>${a.alias}</code>\nعدد روی مرورگر: <code>${code}</code>\nاگر خودتان درخواست دادید و عدد یکی است، تأیید کنید. در غیر این صورت «رد درخواست» را بزنید.`
-      : `Portal <code>${a.alias}</code> sign-in request\nBrowser number: <code>${code}</code>\nApprove only if you started this request and the number matches. Otherwise decline.`,
+      ? `درخواست ورود به پنل <code>${a.alias}</code>\nعدد روی مرورگر: <code>${code}</code>\nاگر خودتان درخواست دادید و عدد یکی است، تأیید کنید. در غیر این صورت «رد درخواست» را بزنید.\nبا تأیید، دسترسی این دستگاه تا پایان اشتراک فعال می‌ماند و دسترسی دستگاه قبلی باطل می‌شود.`
+      : `Portal <code>${a.alias}</code> sign-in request\nBrowser number: <code>${code}</code>\nApprove only if you started this request and the number matches. Otherwise decline.\nApproving keeps this device signed in until the subscription ends and revokes any previous device.`,
     [
       [
         btn(
@@ -178,13 +294,28 @@ async function pairView(
     </main><script type="module" src="/portal.js"></script></body></html>`);
 }
 
-function setPortalSession(c: C, alias: string, session: string) {
+function setPortalSession(
+  c: C,
+  alias: string,
+  session: string,
+  maxAge: number,
+) {
   setCookie(c, cookie, session, {
     path: path(alias),
-    maxAge: sessionSeconds,
+    maxAge,
     secure: true,
     httpOnly: true,
-    sameSite: "Strict",
+    sameSite: "Lax",
+  });
+}
+
+function clearPortalSession(c: C, alias: string) {
+  setCookie(c, cookie, "", {
+    path: path(alias),
+    maxAge: 0,
+    secure: true,
+    httpOnly: true,
+    sameSite: "Lax",
   });
 }
 
@@ -226,17 +357,26 @@ export async function portalAccessPost(
     check(portalPasswordEnabled(e), "missing", 404);
     if (mode === "pair") return pairView(c, a);
     const session = random(32);
+    const active = subscriptionActive(a, now);
+    const sessionUntil = active
+      ? SUBSCRIPTION_SESSION
+      : now + EXPIRED_SESSION_SECONDS * 1000;
     const outcome = await redeemPair(
       e,
       a.subscription_id,
       body.get("challenge") || "",
       body.get("proof") || "",
       await digest(e, "session", session),
-      now + sessionSeconds * 1000,
+      sessionUntil,
     );
     if (outcome === "pending") return c.json({ state: "pending" }, 202);
     if (outcome !== "ok") return c.json({ state: "expired" }, 410);
-    setPortalSession(c, alias, session);
+    setPortalSession(
+      c,
+      alias,
+      session,
+      sessionCookieMaxAge(a, sessionUntil, now),
+    );
     return c.json({ state: "ready" });
   }
   if (mode === "logout") {
@@ -248,13 +388,7 @@ export async function portalAccessPost(
         a.subscription_id,
         hash,
       );
-    setCookie(c, cookie, "", {
-      path: path(alias),
-      maxAge: 0,
-      secure: true,
-      httpOnly: true,
-      sameSite: "Strict",
-    });
+    clearPortalSession(c, alias);
     return c.redirect(path(alias), 303);
   }
   return portalLoginView(c, alias, true);

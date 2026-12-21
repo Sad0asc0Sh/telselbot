@@ -394,6 +394,50 @@ it.skipIf(!existsSync(browserPath))(
         await p.locator(".promo-card").screenshot({ path: ".local/portal-commands-en.png" });
       await clickCommand(".footer-links a:first-child", "renew");
       await clickCommand(".footer-links a:last-child", "support");
+
+      // Approving a second device immediately revokes the first browser's session.
+      const secondDevice = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+      });
+      try {
+        secondDevice.on("page", (page) =>
+          page.on("pageerror", (err) => errors.push(err.message)),
+        );
+        await secondDevice.route("**/*", async (route) => {
+          const r = route.request(),
+            url = new URL(r.url());
+          if (url.origin !== e.PUBLIC_URL) return route.abort();
+          const file = url.pathname.slice(1);
+          if (
+            ["portal.js", "portal.css", "bg-grid.js", "qr.js", "fa.woff2", "latin.woff2"].includes(file)
+          )
+            return route.fulfill({ path: "public/" + file });
+          const headers = new Headers(await r.allHeaders());
+          headers.set("cf-connecting-ip", "192.0.2.2");
+          const res = await app.fetch(
+            new Request(url, { method: r.method(), headers, body: r.postData() }),
+            e,
+            { waitUntil: () => {} } as unknown as ExecutionContext,
+          );
+          await route.fulfill({
+            status: res.status,
+            headers: Object.fromEntries(res.headers),
+            body: Buffer.from(await res.arrayBuffer()),
+          });
+        });
+        const p2 = await secondDevice.newPage();
+        await p2.goto(alias);
+        await p2.locator("[data-pair-start] button").click();
+        const challenge2 = await p2
+          .locator("#portal-pair")
+          .getAttribute("data-challenge");
+        expect(await approvePair(e, challenge2!, 1)).toBe(true);
+        await p2.locator(".promo-btn.primary").waitFor({ timeout: 8000 });
+        await p.goto(alias);
+        await p.locator("[data-pair-start] button").waitFor({ timeout: 4000 });
+      } finally {
+        await secondDevice.close();
+      }
       expect(errors).toEqual([]);
     } finally {
       await browser.close();

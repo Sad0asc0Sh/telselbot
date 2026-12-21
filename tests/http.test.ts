@@ -5,7 +5,7 @@ import { app } from "../src";
 import { adjust } from "../src/financial";
 import { checkout } from "../src/payments";
 import { service, links } from "../src/payments/fulfill";
-import { hex, hmac, rows, run, type Env } from "../src/core";
+import { DAY, hex, hmac, one, rows, run, type Env } from "../src/core";
 import { initData } from "../src/auth";
 import { adminWrite } from "../src/services/admin";
 import { saveSettings } from "../src/config/settings-schema";
@@ -344,8 +344,10 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const responses = await Promise.all([post(poll), post(poll)]);
   expect(responses.map((x) => x.status).sort()).toEqual([200, 410]);
   const good = responses.find((x) => x.status === 200)!;
-  const cookie = good.headers.get("Set-Cookie")!.split(";")[0];
-  expect(good.headers.get("Set-Cookie")).toContain("HttpOnly");
+  const setCookieHeader = good.headers.get("Set-Cookie")!;
+  const cookie = setCookieHeader.split(";")[0];
+  expect(setCookieHeader).toContain("HttpOnly");
+  expect(setCookieHeader).toContain("SameSite=Lax");
   const page = await req(alias, { headers: { ...edge, cookie } });
   const portalHtml = await page.text();
   expect(portalHtml).toContain("vless://test");
@@ -424,5 +426,313 @@ it("embeds portal logos, favicon, and subscription QR inline for reverse proxies
   await saveSettings(e, { dsub_logo_url: "https://blocked.example/logo.png" });
   const custom = await (await req(path + "?view=page")).text();
   expect(custom).toContain('src="https://blocked.example/logo.png" data-fallback="data:image/svg+xml;base64,');
+});
+
+it("keeps one approved device signed in until subscription end and revokes it immediately when another device is approved", async () => {
+  const { e, req, o } = await fixture();
+  const { shortPortal } = await import("../src/services/portal-access");
+  const { approvePair, cancelPair } = await import("../src/services/portal-pair");
+  const { scheduled } = await import("../src/services/cron");
+  e.PORTAL_PASSWORDS = "1";
+  e.PORTAL_EDGE_ORIGIN = "https://portal.example:2096";
+  e.PORTAL_EDGE_SECRET = "c".repeat(64);
+  const alias = new URL((await shortPortal(e, o.id))!.url).pathname;
+  const edge = {
+    "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET,
+    "X-Telsel-Client-IP": "192.0.2.31",
+  };
+  const post = (body: Record<string, string>, cookieHeader?: string) =>
+    req(alias + "/access", {
+      method: "POST",
+      headers: {
+        ...edge,
+        Origin: e.PORTAL_EDGE_ORIGIN!,
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+      body: new URLSearchParams(body),
+    });
+  const start = async () => {
+    const r = await post({ mode: "pair" });
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    return {
+      challenge: html.match(/data-challenge="([A-Za-z0-9_-]+)"/)![1],
+      proof: html.match(/data-browser-secret="([A-Za-z0-9_-]+)"/)![1],
+    };
+  };
+  const maxAge = (header: string | null) =>
+    Number(header?.match(/Max-Age=(\d+)/i)?.[1] ?? -1);
+
+  // Set fixed 30-day expiry on all links so we can verify exact remaining Max-Age.
+  const startNow = Date.now();
+  await run(
+    e,
+    "UPDATE subscription_links SET status='active', expires_at=? WHERE subscription_id=?",
+    startNow + 30 * DAY,
+    o.id,
+  );
+
+  // Device 1 approves and redeems: cookie lasts for the subscription (~30 days), not 12 hours.
+  const d1Pair = await start();
+  expect(await approvePair(e, d1Pair.challenge, 1)).toBe(true);
+  const d1Redeem = await post({ mode: "pair-poll", ...d1Pair });
+  expect(d1Redeem.status).toBe(200);
+  const d1SetCookie = d1Redeem.headers.get("Set-Cookie")!;
+  const d1Cookie = d1SetCookie.split(";")[0];
+  expect(d1SetCookie).toContain("SameSite=Lax");
+  expect(maxAge(d1SetCookie)).toBeGreaterThan(29 * 86400);
+  expect(maxAge(d1SetCookie)).toBeLessThanOrEqual(30 * 86400 + 60);
+
+  // Device 1 stays open well beyond 12 hours (e.g. 20 days later) without re-verification.
+  const d1Page = await req(alias, { headers: { ...edge, Cookie: d1Cookie } });
+  const d1Html = await d1Page.text();
+  expect(d1Html).toContain("vless://test");
+  const d1Csrf = d1Html.match(/name="csrf" content="([^"]+)"/)![1];
+  const callDns = (cookieHeader: string, csrf: string) =>
+    req(alias + "/dns-ip", {
+      method: "POST",
+      headers: {
+        ...edge,
+        Origin: e.PORTAL_EDGE_ORIGIN!,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrf,
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({ link_id: 1 }),
+    });
+
+  // Simulate 20 days passing (10 days left in subscription): Device 1 still works.
+  await run(
+    e,
+    "UPDATE subscription_links SET expires_at=? WHERE subscription_id=?",
+    Date.now() + 10 * DAY,
+    o.id,
+  );
+  const d1Later = await req(alias, { headers: { ...edge, Cookie: d1Cookie } });
+  expect(await d1Later.text()).toContain("vless://test");
+  expect(maxAge(d1Later.headers.get("Set-Cookie"))).toBeGreaterThan(9 * 86400);
+  expect(maxAge(d1Later.headers.get("Set-Cookie"))).toBeLessThanOrEqual(
+    10 * 86400 + 60,
+  );
+
+  // Device 2 starts a pairing request, but before approval (and if declined), Device 1 remains valid.
+  const declined = await start();
+  expect(
+    await (await req(alias, { headers: { ...edge, Cookie: d1Cookie } })).text(),
+  ).toContain("vless://test");
+  expect(await cancelPair(e, declined.challenge, 1)).toBe(true);
+  expect(
+    await (await req(alias, { headers: { ...edge, Cookie: d1Cookie } })).text(),
+  ).toContain("vless://test");
+
+  // Device 2 starts a new pairing request and the owner approves it:
+  // Device 1 is revoked IMMEDIATELY upon approval, even before Device 2 redeems.
+  const d2Pair = await start();
+  expect(await approvePair(e, d2Pair.challenge, 1)).toBe(true);
+  const d1AfterApprove = await req(alias, {
+    headers: { ...edge, Cookie: d1Cookie },
+  });
+  expect(await d1AfterApprove.text()).not.toContain("vless://test");
+  expect(maxAge(d1AfterApprove.headers.get("Set-Cookie"))).toBe(0);
+  expect((await callDns(d1Cookie, d1Csrf)).status).toBe(403);
+
+  // Device 2 redeems and stays authorized; Device 1's stale logout must NOT revoke Device 2.
+  const d2Redeem = await post({ mode: "pair-poll", ...d2Pair });
+  expect(d2Redeem.status).toBe(200);
+  const d2Cookie = d2Redeem.headers.get("Set-Cookie")!.split(";")[0];
+  expect(await post({ mode: "logout" }, d1Cookie)).toMatchObject({ status: 303 });
+  const d2Page = await req(alias, { headers: { ...edge, Cookie: d2Cookie } });
+  const d2Html = await d2Page.text();
+  expect(d2Html).toContain("vless://test");
+  const d2Csrf = d2Html.match(/name="csrf" content="([^"]+)"/)![1];
+
+  // Renewing before expiry keeps Device 2 signed in and refreshes cookie Max-Age to the new end.
+  await run(
+    e,
+    "UPDATE subscription_links SET expires_at=? WHERE subscription_id=?",
+    Date.now() + 45 * DAY,
+    o.id,
+  );
+  const d2Renewed = await req(alias, { headers: { ...edge, Cookie: d2Cookie } });
+  expect(await d2Renewed.text()).toContain("vless://test");
+  expect(maxAge(d2Renewed.headers.get("Set-Cookie"))).toBeGreaterThan(44 * 86400);
+
+  // Once the subscription expires, Device 2 loses access immediately (even before cron runs)
+  // and its session is cleared so a later renewal after expiry does not resurrect it.
+  await run(
+    e,
+    "UPDATE subscription_links SET expires_at=? WHERE subscription_id=?",
+    Date.now() - 1000,
+    o.id,
+  );
+  expect((await callDns(d2Cookie, d2Csrf)).status).toBe(403);
+  const d2Expired = await req(alias, { headers: { ...edge, Cookie: d2Cookie } });
+  expect(await d2Expired.text()).not.toContain("vless://test");
+  expect(maxAge(d2Expired.headers.get("Set-Cookie"))).toBe(0);
+  expect(
+    await one(e, "SELECT session_hash, session_until FROM portal_access WHERE subscription_id=?", o.id),
+  ).toEqual({ session_hash: null, session_until: 0 });
+
+  await run(
+    e,
+    "UPDATE subscription_links SET expires_at=? WHERE subscription_id=?",
+    Date.now() + 30 * DAY,
+    o.id,
+  );
+  expect(
+    await (await req(alias, { headers: { ...edge, Cookie: d2Cookie } })).text(),
+  ).not.toContain("vless://test");
+
+  // Explicitly approving an already-expired subscription grants a short grace session (15m)
+  // and promotes to subscription-bound if renewed during that grace window.
+  await run(
+    e,
+    "UPDATE subscription_links SET status='expired', expires_at=? WHERE subscription_id=?",
+    Date.now() - 1000,
+    o.id,
+  );
+  await run(e, "UPDATE subscriptions SET status='expired' WHERE id=?", o.id);
+  const expPair = await start();
+  expect(await approvePair(e, expPair.challenge, 1)).toBe(true);
+  const expRedeem = await post({ mode: "pair-poll", ...expPair });
+  expect(expRedeem.status).toBe(200);
+  const expSetCookie = expRedeem.headers.get("Set-Cookie")!;
+  const expCookie = expSetCookie.split(";")[0];
+  expect(maxAge(expSetCookie)).toBe(15 * 60);
+  const expHtml = await (
+    await req(alias, { headers: { ...edge, Cookie: expCookie } })
+  ).text();
+  expect(expHtml).toContain('class="sub-body"');
+  expect(expHtml).toContain("خروج از پنل");
+
+  // Renewing during the grace window promotes the session to follow the renewed subscription.
+  await run(
+    e,
+    "UPDATE subscription_links SET status='active', expires_at=? WHERE subscription_id=?",
+    Date.now() + 25 * DAY,
+    o.id,
+  );
+  await run(e, "UPDATE subscriptions SET status='active' WHERE id=?", o.id);
+  const promoted = await req(alias, { headers: { ...edge, Cookie: expCookie } });
+  expect(await promoted.text()).toContain("vless://test");
+  expect(maxAge(promoted.headers.get("Set-Cookie"))).toBeGreaterThan(24 * 86400);
+  expect(
+    await one(e, "SELECT session_until FROM portal_access WHERE subscription_id=?", o.id),
+  ).toEqual({ session_until: -1 });
+
+  // Cron expiration clears subscription-bound sessions in D1.
+  await saveSettings(e, { backup_enabled: false });
+  const cronNow = Math.ceil((Date.now() + 30 * DAY) / 1200000) * 1200000;
+  await run(
+    e,
+    "UPDATE subscription_links SET status='active', expires_at=? WHERE subscription_id=?",
+    cronNow - 1000,
+    o.id,
+  );
+  await scheduled(e, cronNow);
+  expect(
+    await one(e, "SELECT session_hash, session_until FROM portal_access WHERE subscription_id=?", o.id),
+  ).toEqual({ session_hash: null, session_until: 0 });
+});
+
+it("keeps a Smart DNS portal session open through pending IP activation and temporary IP lease expiry", async () => {
+  const { e, req, o } = await fixture(false);
+  const { shortPortal } = await import("../src/services/portal-access");
+  const { approvePair } = await import("../src/services/portal-pair");
+  const { expireIpLeases } = await import("../src/services/dns");
+  e.PORTAL_PASSWORDS = "1";
+  e.PORTAL_EDGE_ORIGIN = "https://portal.example:2096";
+  e.PORTAL_EDGE_SECRET = "c".repeat(64);
+  const alias = new URL((await shortPortal(e, o.id))!.url).pathname;
+  const edge = {
+    "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET,
+    "X-Telsel-Client-IP": "192.0.2.44",
+  };
+  const post = (body: Record<string, string>) =>
+    req(alias + "/access", {
+      method: "POST",
+      headers: { ...edge, Origin: e.PORTAL_EDGE_ORIGIN! },
+      body: new URLSearchParams(body),
+    });
+  const maxAge = (header: string | null) =>
+    Number(header?.match(/Max-Age=(\d+)/i)?.[1] ?? -1);
+
+  // Brand-new Smart DNS plan starts as pending_ip with expires_at=0.
+  const r = await post({ mode: "pair" });
+  const html = await r.text();
+  const challenge = html.match(/data-challenge="([A-Za-z0-9_-]+)"/)![1];
+  const proof = html.match(/data-browser-secret="([A-Za-z0-9_-]+)"/)![1];
+  expect(await approvePair(e, challenge, 1)).toBe(true);
+  const redeem = await post({ mode: "pair-poll", challenge, proof });
+  expect(redeem.status).toBe(200);
+  const cookie = redeem.headers.get("Set-Cookie")!.split(";")[0];
+  expect(maxAge(redeem.headers.get("Set-Cookie"))).toBe(400 * 86400);
+
+  const page = await req(alias, { headers: { ...edge, Cookie: cookie } });
+  const pageHtml = await page.text();
+  expect(pageHtml).toContain(dnsIngress.doh);
+  const csrf = pageHtml.match(/name="csrf" content="([^"]+)"/)![1];
+
+  // Activate IP with a 6-hour lease (starts the 30-day subscription countdown).
+  const act = await req(alias + "/dns-ip", {
+    method: "POST",
+    headers: {
+      ...edge,
+      Origin: e.PORTAL_EDGE_ORIGIN!,
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrf,
+      Cookie: cookie,
+    },
+    body: JSON.stringify({ link_id: 1, hours: 6 }),
+  });
+  expect(act.status).toBe(200);
+
+  // Reloading refreshes the cookie Max-Age from 400 days down to the 30-day plan end.
+  const afterActivate = await req(alias, {
+    headers: { ...edge, Cookie: cookie },
+  });
+  expect(await afterActivate.text()).toContain("192.0.2.44");
+  expect(maxAge(afterActivate.headers.get("Set-Cookie"))).toBeGreaterThan(
+    29 * 86400,
+  );
+  expect(maxAge(afterActivate.headers.get("Set-Cookie"))).toBeLessThanOrEqual(
+    30 * 86400 + 60,
+  );
+
+  // When the 6-hour IP lease expires (link returns to pending_ip while expires_at is still 29+ days away),
+  // the portal session stays open so the user can re-activate without re-verifying in Telegram.
+  await run(
+    e,
+    "UPDATE subscription_links SET ip_expires_at=? WHERE id=1",
+    Date.now() - 1000,
+  );
+  await expireIpLeases(e, Date.now());
+  const afterLease = await req(alias, { headers: { ...edge, Cookie: cookie } });
+  expect(await afterLease.text()).toContain(dnsIngress.doh);
+
+  // Re-activate and then let the full 30-day plan expire via expireIpLeases -> session is cleared.
+  const reactivateHtml = await (
+    await req(alias, { headers: { ...edge, Cookie: cookie } })
+  ).text();
+  const reactivateCsrf = reactivateHtml.match(/name="csrf" content="([^"]+)"/)![1];
+  expect(
+    (
+      await req(alias + "/dns-ip", {
+        method: "POST",
+        headers: {
+          ...edge,
+          Origin: e.PORTAL_EDGE_ORIGIN!,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": reactivateCsrf,
+          Cookie: cookie,
+        },
+        body: JSON.stringify({ link_id: 1, hours: 0 }),
+      })
+    ).status,
+  ).toBe(200);
+  await expireIpLeases(e, Date.now() + 31 * DAY);
+  expect(
+    await one(e, "SELECT session_hash, session_until FROM portal_access WHERE subscription_id=?", o.id),
+  ).toEqual({ session_hash: null, session_until: 0 });
 });
 

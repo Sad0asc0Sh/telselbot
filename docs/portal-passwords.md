@@ -14,7 +14,9 @@ On Windows, open the short portal address and click **ورود با تأیید �
 
 ## Current: Telegram approval only
 
-The previous password setup and recovery forms and handlers are retired. To sign in, click **ورود با تأیید تلگرام**. The bot privately sends the owner the exact number shown in the browser and two buttons, approve or decline. Compare the digits before approval. QR is a fallback and resolves to the *same* pending request. Only one live request is allowed per subscription, so refreshing cannot create a second notification with different digits. If needed, decline the old request on the phone to start again. Existing browser sessions and VPN URLs are unchanged. The Worker build applies migration `0006_portal_pairing_subscription_index.sql` before deployment.
+The previous password setup and recovery forms and handlers are retired. To sign in, click **ورود با تأیید تلگرام**. The bot privately sends the owner the exact number shown in the browser and two buttons, approve or decline. Compare the digits before approval. QR is a fallback and resolves to the *same* pending request. Only one live request is allowed per subscription, so refreshing cannot create a second notification with different digits. If needed, decline the old request on the phone to start again.
+
+Once approved, that device stays signed in without re-verification until the subscription ends (including across Smart DNS first-IP activation, start-on-first-use activation, and renewals; browser cookies use `SameSite=Lax` and refresh up to the remaining subscription duration or the 400-day browser cap). Only one device is authorized per subscription at a time: approving a new sign-in request from another device immediately revokes the previous device's session, while unapproved or declined requests leave the active device untouched. Existing VPN URLs are unchanged. The Worker build applies migration `0006_portal_pairing_subscription_index.sql` before deployment.
 
 ## Static portal assets on the Iran reverse proxy
 

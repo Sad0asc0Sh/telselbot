@@ -1722,8 +1722,8 @@ async function handle(
       if (pair)
         return say(
           isFa
-            ? `کد روی مرورگر: <code>${pair.display_code}</code>\nفقط اگر خودتان همین حالا در مرورگر درخواست دادید و کد یکی است، ورود را تأیید کنید.`
-            : `Browser code: <code>${pair.display_code}</code>\nApprove only if you started this login and the code matches.`,
+            ? `کد روی مرورگر: <code>${pair.display_code}</code>\nفقط اگر خودتان همین حالا در مرورگر درخواست دادید و کد یکی است، ورود را تأیید کنید.\nبا تأیید، دسترسی این دستگاه تا پایان اشتراک فعال می‌ماند و دسترسی دستگاه قبلی باطل می‌شود.`
+            : `Browser code: <code>${pair.display_code}</code>\nApprove only if you started this login and the code matches.\nApproving keeps this device signed in until the subscription ends and revokes any previous device.`,
           [
             [
               btn(
@@ -1741,8 +1741,8 @@ async function handle(
     } else if (action === "pairOK" && cb && (await approvePair(e, a, uid))) {
       return say(
         isFa
-          ? "ورود تأیید شد. به مرورگر برگردید."
-          : "Sign-in approved. Return to your browser.",
+          ? "ورود تأیید شد. به مرورگر برگردید. دسترسی دستگاه قبلی (در صورت وجود) باطل شد."
+          : "Sign-in approved. Return to your browser. Any previous device session was revoked.",
       );
     }
     return say(

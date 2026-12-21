@@ -1319,7 +1319,7 @@ export async function portal(c: C) {
     ua = c.req.header("user-agent") || "";
   const alias = shortAlias(token);
   const managed = alias ? await aliasAccess(e, token) : null;
-  const session = managed ? await portalSession(c, managed) : null;
+  const session = managed ? await portalSession(c, managed, { refresh: true }) : null;
   if (alias && !session)
     return portalLoginView(c, token);
   const page = alias || (

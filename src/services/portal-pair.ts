@@ -83,8 +83,8 @@ export async function inspectPair(e: Env, challenge: string, uid: number) {
 export async function approvePair(e: Env, challenge: string, uid: number) {
   check(idPattern.test(challenge), "missing", 404);
   const now = Date.now();
-  return (
-    (await run(
+  const [approved] = await e.DB.batch([
+    query(
       e,
       `UPDATE portal_pairings SET approved_at=?
     WHERE id=? AND expires_at>? AND approved_at IS NULL AND redeemed_by IS NULL
@@ -93,8 +93,21 @@ export async function approvePair(e: Env, challenge: string, uid: number) {
       challenge,
       now,
       uid,
-    )) === 1
-  );
+    ),
+    query(
+      e,
+      `UPDATE portal_access SET session_hash=NULL, session_until=0
+    WHERE subscription_id=(
+      SELECT subscription_id FROM portal_pairings
+      WHERE id=? AND approved_at=? AND redeemed_by IS NULL
+        AND ${ownedSubscription}
+    )`,
+      challenge,
+      now,
+      uid,
+    ),
+  ]);
+  return approved.meta.changes === 1;
 }
 
 export async function cancelPair(e: Env, challenge: string, uid: number) {
