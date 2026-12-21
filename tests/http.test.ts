@@ -286,8 +286,11 @@ it("uses distinct Telegram command drafts for renew, support and My Services", a
   expect(page).toContain("https://t.me/samplebot?text=%2Fsupport");
   expect(page).not.toContain("?start=renew_");
   expect(page).not.toContain("?start=support");
+  await run(e, "INSERT OR REPLACE INTO settings(key,value) VALUES('bot_username','customerbot')");
+  await e.CACHE.delete("settings");
+  e.BOT_USERNAME = "";
   const signIn = await (await req("/s/probeAbc123")).text();
-  expect(signIn).toContain("https://t.me/samplebot?text=%2Fservices");
+  expect(signIn).toContain("https://t.me/customerbot?text=%2Fservices");
   await saveSettings(e, { dsub_support_url: "https://support.example/help" });
   const updated = await (await req(path + "?view=page")).text();
   expect(updated).toContain("https://support.example/help");

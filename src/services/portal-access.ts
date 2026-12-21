@@ -86,9 +86,10 @@ export async function portalSession(c: C, a: Access) {
   return equal(hash, a.session_hash || "") ? hash : null;
 }
 
-export function portalLoginView(c: C, alias: string, failed = false) {
+export async function portalLoginView(c: C, alias: string, failed = false) {
   const root = path(alias); // Alias is constrained to the safe route alphabet.
-  const services = telegramDraft(c.env.BOT_USERNAME, "services");
+  const s = await settings(c.env);
+  const services = telegramDraft(s.bot_username || c.env.BOT_USERNAME, "services");
   const recovery = services
     ? `<a href="${services.url}">سرویس‌های من در ربات</a> (اگر فرمان وارد نشد، <bdi>/services</bdi> را بفرستید)`
     : "«سرویس‌های من» در ربات یا فرمان /services";
