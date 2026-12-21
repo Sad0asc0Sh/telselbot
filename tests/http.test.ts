@@ -186,3 +186,72 @@ it("requires an admin cookie and CSRF for writes, creates a plan via validated l
   });
   expect(out).toEqual({ id: 2 });
 });
+
+it("recovers a short portal through its Telegram owner without changing the VPN token", async () => {
+  const { e, req, path, mock, o } = await fixture();
+  const { issuePortalLink, shortPortal } = await import("../src/services/portal-access");
+  e.PORTAL_PASSWORDS = "1";
+  e.PORTAL_EDGE_ORIGIN = "https://portal.example:2096";
+  e.PORTAL_EDGE_SECRET = "b".repeat(64);
+  const a = (await shortPortal(e, o.id))!;
+  expect(a.url).toMatch(/^https:\/\/portal\.example:2096\/s\/[A-Za-z0-9_-]{11}$/);
+  const alias = new URL(a.url).pathname;
+  const edge = { "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET, "X-Telsel-Client-IP": "192.0.2.19" };
+  const access = (params: Record<string, string>, origin = e.PORTAL_EDGE_ORIGIN) =>
+    req(alias + "/access", {
+      method: "POST", headers: { ...edge, origin: origin! },
+      body: new URLSearchParams(params),
+    });
+  await expect(issuePortalLink(e, o.id, 2)).rejects.toMatchObject({ status: 404 });
+  const link = new URL(await issuePortalLink(e, o.id, 1));
+  expect(link.pathname).toBe(alias);
+  expect(link.search).toBe("?recover=1");
+  const token = new URLSearchParams(link.hash.slice(1)).get("reset")!;
+  await expect(issuePortalLink(e, o.id, 1)).rejects.toMatchObject({ status: 429 });
+
+  const form = await req(alias + "?raw=1", { headers: edge });
+  expect(await form.text()).not.toContain("vless://");
+  const password = "test-only long passphrase";
+  const setup = { mode: "reset", token, password, confirm: password };
+  expect((await access(setup, "https://foreign.example")).status).toBe(403);
+  expect((await access({ ...setup, password: "1234" })).status).toBe(400);
+  const good = await access(setup);
+  expect(good.status).toBe(303);
+  const header = good.headers.get("Set-Cookie")!;
+  expect(header).toContain("Secure");
+  expect(header).toContain("HttpOnly");
+  const cookie = header.split(";")[0];
+  expect((await access(setup)).status).toBe(400);
+
+  const page = await req(alias, { headers: { ...edge, cookie } });
+  const html = await page.text();
+  expect(html).toContain("vless://test");
+  const oldPage = await req(path + "?view=page", { headers: edge });
+  expect(oldPage.status).toBe(303);
+  expect(oldPage.headers.get("Location")).toBe(alias);
+  const raw = await req(path + "?raw=1", { headers: edge });
+  expect(raw.headers.get("profile-web-page-url")).toBe(a.url);
+  expect(atob(await raw.text())).toContain("vless://");
+  const csrf = html.match(/name="csrf" content="([^"]+)"/)![1];
+  const dns = (pathname: string, session?: string) => req(pathname + "/dns-ip", {
+    method: "POST",
+    headers: { ...edge, Origin: e.PORTAL_EDGE_ORIGIN!, "Content-Type": "application/json",
+      "X-CSRF-Token": csrf, ...(session ? { Cookie: session } : {}) },
+    body: JSON.stringify({ link_id: 1 }),
+  });
+  expect((await dns(alias)).status).toBe(403);
+  expect((await dns(path, cookie)).status).toBe(403);
+  expect((await dns(alias, cookie)).status).toBe(200);
+  expect(mock.clients[0].ips).toEqual(["192.0.2.19"]);
+
+  // Start a second recovery after the one-minute resend limit.
+  await run(e, "UPDATE portal_access SET issued_at=0 WHERE subscription_id=?", o.id);
+  const second = new URL(await issuePortalLink(e, o.id, 1));
+  const secondToken = new URLSearchParams(second.hash.slice(1)).get("reset")!;
+  const password2 = "a completely different password";
+  expect((await access({ mode: "reset", token: secondToken, password: password2, confirm: password2 })).status).toBe(303);
+  expect(await (await req(alias, { headers: { ...edge, cookie } })).text()).not.toContain("vless://");
+  expect((await access({ mode: "login", password })).status).toBe(400);
+  expect((await access({ mode: "login", password: password2 })).status).toBe(303);
+  expect((await shortPortal(e, o.id))!.url).toBe(a.url);
+});

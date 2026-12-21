@@ -1,3 +1,14 @@
+const resetForm = document.querySelector("#portal-reset");
+if (resetForm) {
+  const reset = /^#reset=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+  if (reset) {
+    history.replaceState(null, "", location.pathname);
+    resetForm.elements.namedItem("token").value = reset[1];
+    document.querySelector("#portal-sign-in").hidden = true;
+    resetForm.hidden = false;
+  }
+}
+
 const labels = JSON.parse(document.body.dataset.labels || "{}");
 const out = document.querySelector("output");
 let toastTimer;

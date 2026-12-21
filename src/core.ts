@@ -9,6 +9,7 @@ export interface Env {
   ENCRYPTION_KEY: string;
   PUBLIC_URL: string;
   PORTAL_EDGE_ORIGIN?: string;
+  PORTAL_PASSWORDS?: string;
   PORTAL_EDGE_SECRET?: string;
   BOT_USERNAME?: string;
   BACKUP_CHAT_ID?: string;

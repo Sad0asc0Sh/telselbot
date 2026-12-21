@@ -42,6 +42,7 @@ import { ticket, messages, setTicketStatus } from "../services/tickets";
 import { options } from "../providers";
 import { sharedUsage, usage } from "../portal";
 import { metered } from "../services/quota";
+import { issuePortalLink, shortPortal } from "../services/portal-access";
 import { GiB } from "../providers/threexui";
 import { GB } from "../providers/dn3ui";
 import {
@@ -754,6 +755,17 @@ async function handle(
     );
   }
 
+  if (action === "pw") {
+    const link = await issuePortalLink(e, a, uid);
+    return say(
+      isFa
+        ? "🔑 این لینک فعال‌سازی یا بازیابی تا ۱۵ دقیقه معتبر است و فقط یک بار کار می‌کند."
+        : "🔑 This setup or recovery link expires in 15 minutes and can be used once.",
+      [[urlBtn(isFa ? "تنظیم رمز پنل" : "Set portal password", link, "primary")]],
+      { nav: backTo("service:" + a), fresh: true, protect_content: true, inline: true },
+    );
+  }
+
   if (action === "inq" || action === "service" || action === "renew" || action === "mode") {
     const sub = await service(e, a);
     check(sub.telegram_id === uid || admin, "auth");
@@ -867,7 +879,9 @@ async function handle(
         `📊 <b>${escHtml(t.sharedQuota)}</b> · ${(qUsed / GiB).toFixed(2)} / ${limit(q.total, GiB)} GB${qBar}${q.status === "quotaExhausted" ? "\n⚠️ " + escHtml(t.quotaExhausted) : ""}`,
       );
     }
-    const { raw: url, page: portalUrl } = subscriptionUrls(e, sub.sub_token);
+    const { raw: url, page: originalPortalUrl } = subscriptionUrls(e, sub.sub_token);
+    const access = !manage && sub.status !== "processing" ? await shortPortal(e, sub.id) : null;
+    const portalUrl = access?.url || originalPortalUrl;
     const plan = await one<{ name: string }>(
       e,
       "SELECT name FROM plans WHERE id=?",
@@ -890,6 +904,7 @@ async function handle(
       ...(ls.some((x) => x.kind === "dn3-ui")
         ? [[urlBtn("📡 " + t.activate, portalUrl, "success")]]
         : []),
+      ...(access ? [[btn(isFa ? "فعال‌سازی یا بازیابی رمز" : "Set or reset portal password", "pw:" + sub.id)]] : []),
       ...(manage ? [[btn("🗑 " + t.delete, "askdel:" + a, "danger")]] : []),
     ];
     return say(body, buttons, {

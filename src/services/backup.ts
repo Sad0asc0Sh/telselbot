@@ -27,6 +27,7 @@ const tables = [
   "orders",
   "transactions",
   "subscriptions",
+  "portal_access",
   "subscription_links",
   "order_steps",
   "tickets",
@@ -36,6 +37,7 @@ const tables = [
   "jobs",
   "events",
 ];
+const portalDurableColumns = ["subscription_id", "alias", "password_salt", "password_hash"];
 const addedColumns: Record<string, number> = {
   panels: 1,
   subscriptions: 2,
@@ -55,7 +57,7 @@ async function columns(e: Env) {
   return tables.map((name) => {
     const cols = meta.filter((x) => x.name === name).map((x) => x.col);
     check(cols.length && cols.every((c) => /^\w+$/.test(c)), "setup");
-    return cols;
+    return name === "portal_access" ? cols.filter((col) => portalDurableColumns.includes(col)) : cols;
   });
 }
 // One ordered read transaction. An overflow fails the entire snapshot instead of truncating it.
@@ -107,25 +109,29 @@ export async function restore(e: Env, file: string) {
     throw new Problem("invalid");
   }
   const schema = await columns(e);
-  const beforeArchive = schema.map((cols, i) =>
-    tables[i] === "orders" ? cols.filter((col) => col !== "archived_at") : cols,
+  const previousTables = tables.filter((t) => t !== "portal_access");
+  const tableNames = JSON.stringify(doc.tables);
+  check(tableNames === JSON.stringify(tables) || tableNames === JSON.stringify(previousTables));
+  const savedTables = tableNames === JSON.stringify(tables) ? tables : previousTables;
+  const expectedSchema = savedTables.map((t) => schema[tables.indexOf(t)]);
+  const beforeArchive = expectedSchema.map((cols, i) =>
+    savedTables[i] === "orders" ? cols.filter((col) => col !== "archived_at") : cols,
   );
   const oldSchema = beforeArchive.map((cols, i) =>
-    cols.slice(0, cols.length - (addedColumns[tables[i]] || 0)),
+    cols.slice(0, cols.length - (addedColumns[savedTables[i]] || 0)),
   );
   const savedSchema = JSON.stringify(doc.schema);
   const legacy = savedSchema === JSON.stringify(oldSchema);
-  const match = [schema, beforeArchive, oldSchema].find(
+  const match = [expectedSchema, beforeArchive, oldSchema].find(
     (candidate) => savedSchema === JSON.stringify(candidate),
   );
   check(
     doc.version === 1 &&
       match &&
-      JSON.stringify(doc.tables) === JSON.stringify(tables) &&
-      doc.data.length === tables.length,
+      doc.data.length === savedTables.length,
   );
   // Database identifiers come exclusively from the local schema. The file contains only bound data.
-  const inserts = tables.map((t, i) => {
+  const inserts = savedTables.map((t, i) => {
     const value = doc.data[i];
     const cols = match[i];
     check(

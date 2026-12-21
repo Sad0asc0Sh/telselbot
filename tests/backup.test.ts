@@ -13,7 +13,7 @@ it("round trips the complete encrypted schema including foreign keys and rejects
   await seed(e);
   await adjust(e, 1, 70, "bonus");
   const file = await snapshot(e);
-  expect(file).not.toContain("Ali");
+  expect(JSON.parse(file)).toEqual({ version: 1, encrypted: expect.stringMatching(/^v1\./) });
   await run(e, "UPDATE users SET balance=1");
   await restore(e, file);
   expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
@@ -21,7 +21,11 @@ it("round trips the complete encrypted schema including foreign keys and rejects
     balance: 70,
   });
   await expect(restore(env(), file)).rejects.toThrow();
-  await expect(restore(e, file.slice(0, -4) + 'AA"}')).rejects.toThrow();
+  const tampered = JSON.parse(file);
+  const segments = tampered.encrypted.split(".");
+  segments[2] = (segments[2][0] === "A" ? "B" : "A") + segments[2].slice(1);
+  tampered.encrypted = segments.join(".");
+  await expect(restore(e, JSON.stringify(tampered))).rejects.toThrow();
   const payload = JSON.parse(
     await open(e, JSON.parse(file).encrypted, "store-snapshot-v1"),
   );
@@ -76,6 +80,8 @@ it("restores a pre-migration snapshot and assigns one quota to a legacy bundle",
       version: 1,
       encrypted: await seal(e, JSON.stringify(doc), "store-snapshot-v1"),
     }));
+    const accessIndex = doc.tables.indexOf("portal_access");
+    for (const key of ["tables", "schema", "data"] as const) doc[key].splice(accessIndex, 1);
     removeColumns("orders", 1);
     await restoreFixture();
     expect(await required(e, "SELECT archived_at FROM orders WHERE id=?", order.id)).toEqual({ archived_at: null });
@@ -98,6 +104,26 @@ it("restores a pre-migration snapshot and assigns one quota to a legacy bundle",
       await required(e, "SELECT dns_endpoints FROM panels WHERE id=1"),
     ).toEqual({ dns_endpoints: "{}" });
     expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("restores portal aliases and passwords, not reset or browser sessions", async () => {
+  const e = env();
+  panels();
+  try {
+    await seed(e);
+    await adjust(e, 1, 100, "seed");
+    const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "portal" });
+    await run(e, `INSERT INTO portal_access(subscription_id,alias,password_salt,password_hash,
+      reset_hash,reset_until,issued_at,session_hash,session_until) VALUES(?, 'abcdefghijk','salt','password-hash',
+      'reset-hash',1,1,'session-hash',1)`, o.id);
+    await restore(e, await snapshot(e));
+    expect(await required(e, "SELECT * FROM portal_access")).toMatchObject({
+      alias: "abcdefghijk", password_salt: "salt", password_hash: "password-hash",
+      reset_hash: null, reset_until: 0, issued_at: 0, session_hash: null, session_until: 0,
+    });
   } finally {
     vi.unstubAllGlobals();
   }

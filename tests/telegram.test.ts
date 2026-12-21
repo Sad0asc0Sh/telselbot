@@ -272,3 +272,25 @@ it("never submits a menu key as a receipt or a broadcast", async () => {
   await send("test", 99);
   expect(await rows(e, "SELECT * FROM broadcasts")).toEqual([]);
 });
+
+it("presents portal recovery in My Services and sends a private expiring link only to its owner", async () => {
+  const { e, click } = chat();
+  await seed(e);
+  await adjust(e, 1, 200, "seed");
+  const { checkout } = await import("../src/payments");
+  const order = await checkout(e, 1, { plan: 1, method: "wallet", key: "portal-tg" });
+  e.PORTAL_PASSWORDS = "1";
+  e.PORTAL_EDGE_ORIGIN = "https://portal.example:2096";
+  const service = await click("service:" + order.id);
+  expect(service.reply_markup.inline_keyboard.flat()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ text: "فعال‌سازی یا بازیابی رمز", callback_data: "pw:" + order.id }),
+    expect.objectContaining({ url: expect.stringMatching(/^https:\/\/portal\.example:2096\/s\/[A-Za-z0-9_-]{11}$/) }),
+  ]));
+  const rejected = await click("pw:" + order.id, 2);
+  expect(JSON.stringify(rejected)).not.toContain("#reset=");
+  const issued = await click("pw:" + order.id);
+  expect(issued.protect_content).toBe(true);
+  expect(issued.reply_markup.inline_keyboard[0][0].url).toMatch(/\?recover=1#reset=[A-Za-z0-9_-]{43}$/);
+  const throttled = await click("pw:" + order.id);
+  expect(JSON.stringify(throttled)).not.toContain("#reset=");
+});

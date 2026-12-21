@@ -30,6 +30,7 @@ import {
 } from "../services/quota";
 import { links, lockLinks, unlockLinks } from "../services/subscriptions";
 import { refreshStatus } from "../services/dns";
+import { shortPortal } from "../services/portal-access";
 import { btn, copyBtn, escHtml, send, urlBtn, type Button } from "../telegram/api";
 import { locale } from "../i18n";
 import { progressBar, toJalali } from "../utils/jalali";
@@ -415,7 +416,9 @@ export async function notifyOrder(e: Env, o: Order) {
   }
   const { plan, targets } = JSON.parse(o.snapshot) as Snapshot;
   const sub = await service(e, o.subscription_id);
-  const { raw: url, page: portalUrl } = subscriptionUrls(e, sub.sub_token);
+  const { raw: url, page: originalPortalUrl } = subscriptionUrls(e, sub.sub_token);
+  const access = await shortPortal(e, sub.id);
+  const portalUrl = access?.url || originalPortalUrl;
   const hasDns = targets.some((x) => x.kind === "dn3-ui");
   const hasVpn = targets.some((x) => x.kind === "3x-ui");
   const protoLabel =
@@ -530,6 +533,8 @@ export async function notifyOrder(e: Env, o: Order) {
       btn("📦 " + t.services, "service:" + sub.id),
     ],
   ];
+  if (access && !access.configured)
+    buttons.push([btn(u.lang === "fa" ? "فعال‌سازی رمز پنل" : "Set portal password", "pw:" + sub.id)]);
   if (hasDns)
     buttons.push([urlBtn("📡 " + t.activate, portalUrl, "success")]);
   return send(e, o.telegram_id, body, buttons, undefined, {

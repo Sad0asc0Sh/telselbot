@@ -31,7 +31,8 @@ import {
 import { notifyOrder } from "./payments/fulfill";
 import { expireIpLeases } from "./services/dns";
 import { pollQuotas } from "./services/quota";
-import { dnsIp, portal, portalPreview, sharedUsage, usage } from "./portal";
+import { shortPortal } from "./services/portal-access";
+import { dnsIp, portal, portalAccess, portalPreview, sharedUsage, usage } from "./portal";
 import { links, service } from "./payments/fulfill";
 import { dnsMeta, provider } from "./providers";
 import { endpoints, GB } from "./providers/dn3ui";
@@ -87,7 +88,9 @@ app.use("*", async (c, next) => {
 app.use("*", async (c, next) => {
   await next();
   c.header("Cache-Control", "private, no-store");
-  c.header("Referrer-Policy", "no-referrer");
+  // The short alias is public. Keep Origin on same-origin HTML form submits,
+  // while never sending the alias to a third-party destination as a referrer.
+  c.header("Referrer-Policy", /^\/s\/[A-Za-z0-9_-]{11}(?:\/access)?$/.test(c.req.path) ? "same-origin" : "no-referrer");
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Robots-Tag", "noindex,nofollow");
   c.header(
@@ -98,6 +101,7 @@ app.use("*", async (c, next) => {
 app.get("/s/:token", portal);
 app.get("/sub/smart/:token", portal);
 app.post("/s/:token/dns-ip", dnsIp);
+app.post("/s/:token/access", portalAccess);
 app.post("/webhook/telegram", async (c) => {
   check(
     equal(
@@ -295,7 +299,8 @@ app.get("/api/miniapp/me", async (c) => {
     rows(
       e,
       `SELECT o.id,o.status,o.kind,o.amount,o.method,o.checkout_url,o.created_at,o.subscription_id,p.name AS plan_name,
-         (SELECT s.sub_token FROM subscriptions s WHERE s.id=o.subscription_id) AS sub_token
+         (SELECT s.sub_token FROM subscriptions s WHERE s.id=o.subscription_id) AS sub_token,
+         (SELECT a.alias FROM portal_access a WHERE a.subscription_id=o.subscription_id) AS portal_alias
          FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 30`,
       u.telegram_id,
     ),
@@ -422,7 +427,7 @@ app.get("/api/miniapp/services/:id", async (c) => {
     status: sub.status,
     trial: !!sub.trial,
     url: subscriptionUrls(e, sub.sub_token).raw,
-    portal_url: subscriptionUrls(e, sub.sub_token).page,
+    portal_url: (sub.status !== "processing" && (await shortPortal(e, sub.id))?.url) || subscriptionUrls(e, sub.sub_token).page,
     shared,
     links: details,
   });

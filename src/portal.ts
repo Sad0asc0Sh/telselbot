@@ -32,6 +32,9 @@ import { activate, ipHours } from "./services/dns";
 import { metered } from "./services/quota";
 import { origin } from "./auth";
 import { toJalali } from "./utils/jalali";
+import {
+  aliasAccess, legacyPortalRedirect, portalAccessPost, portalLoginView, portalSession, shortAlias,
+} from "./services/portal-access";
 
 type C = Context<App>;
 const b64 = (value: string) => encode(encoder.encode(value));
@@ -455,6 +458,12 @@ function portalEdge(c: C): { ip: string; origin: string } | null {
   return { ip: ipAddress(address), origin };
 }
 
+export async function portalAccess(c: C) {
+  const edge = portalEdge(c);
+  return portalAccessPost(c, edge?.origin || base(c.env),
+    edge?.ip || c.req.header("CF-Connecting-IP") || "unknown");
+}
+
 export async function dnsIp(c: C) {
   const edge = portalEdge(c);
   if (edge) {
@@ -464,13 +473,17 @@ export async function dnsIp(c: C) {
   }
   const e = c.env,
     token = c.req.param("token")!;
+  const alias = shortAlias(token);
+  const managed = alias ? await aliasAccess(e, token) : null;
+  const session = managed ? await portalSession(c, managed) : null;
+  check(alias ? managed && session : !(await legacyPortalRedirect(e, token)), "auth", 403);
   check(
     c.req.header("Content-Type")?.includes("application/json") &&
-      equal(c.req.header("X-CSRF-Token") || "", await csrf(e, token)),
+      equal(c.req.header("X-CSRF-Token") || "", await csrf(e, session ? token + ":" + session : token)),
     "auth",
     403,
   );
-  const [sub, s] = await Promise.all([subByToken(e, token), settings(e, true)]);
+  const [sub, s] = await Promise.all([subByToken(e, managed?.sub_token || token), settings(e, true)]);
   await rate(e, "dns:" + sub.id, 5, 300);
   const body = await c.req.json<{
     link_id: number;
@@ -1204,11 +1217,21 @@ export async function portal(c: C) {
   const e = c.env,
     token = c.req.param("token")!,
     ua = c.req.header("user-agent") || "";
-  const page =
+  const alias = shortAlias(token);
+  const managed = alias ? await aliasAccess(e, token) : null;
+  const session = managed ? await portalSession(c, managed) : null;
+  if (alias && (!session || c.req.query("recover") === "1"))
+    return portalLoginView(c, token);
+  const page = alias || (
     c.req.query("raw") !== "1" &&
-    browser(ua, c.req.header("accept") || "", c.req.query("view"));
-  const [sub, s] = await Promise.all([subByToken(e, token), settings(e)]);
-  const { raw: url, page: portalUrl } = subscriptionUrls(e, token);
+    browser(ua, c.req.header("accept") || "", c.req.query("view"))
+  );
+  const legacy = !alias ? await legacyPortalRedirect(e, token) : null;
+  if (page && legacy) return c.redirect("/s/" + legacy.alias, 303);
+  const subToken = managed?.sub_token || token;
+  const [sub, s] = await Promise.all([subByToken(e, subToken), settings(e)]);
+  const { raw: url, page: legacyUrl } = subscriptionUrls(e, subToken);
+  const portalUrl = legacy ? new URL("/s/" + legacy.alias, legacyUrl).href : legacyUrl;
   const bot = s.bot_username || e.BOT_USERNAME;
   const support =
     s.dsub_support_url ||
@@ -1312,14 +1335,16 @@ export async function portal(c: C) {
       url,
       renew,
       support,
-      csrfToken: await csrf(e, token),
+      csrfToken: await csrf(e, session ? token + ":" + session : token),
       shared,
       hasVpn: items.some((l) => l.kind === "3x-ui"),
       parts,
       dnsRecords: records,
       dnsTotal: dns.length,
       detectedIp: detected,
-    }),
+    }).replace("</footer>", session
+      ? '<form method="post" action="/s/' + token + '/access"><input type="hidden" name="mode" value="logout"><button type="submit">خروج از پنل</button></form></footer>'
+      : "</footer>"),
   );
 }
 
