@@ -2,9 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { saveSettings } from "../src/config/settings-schema";
 import { required, rows, run } from "../src/core";
 import { adjust } from "../src/financial";
+import { checkout } from "../src/payments";
 import { adminWrite } from "../src/services/admin";
 import { setup, type Button } from "../src/telegram/api";
 import { processUpdate } from "../src/telegram/bot";
+import { commandAction, telegramAction } from "../src/telegram/commands";
 import { env } from "./env";
 import { panels, seed } from "./panels";
 
@@ -51,6 +53,144 @@ function chat() {
   };
   return { e, api, calls, menus, send, tap, click, keyboard };
 }
+
+async function subscriptions() {
+  const c = chat();
+  await seed(c.e, false);
+  await adjust(c.e, 1, 300, "balance");
+  const buy = (key: string) =>
+    checkout(c.e, 1, { plan: 1, method: "wallet", key });
+  const first = await buy("first");
+  const second = await buy("second");
+  return { ...c, first, second };
+}
+
+it("preserves mixed case, hyphens and underscores in commands and old start payloads", () => {
+  const id = "_A-b_Cd-e0_12345";
+  const bot = "samplebot";
+  for (const action of ["renew", "support"] as const) {
+    const link = new URL(telegramAction(bot, action, id)!.url);
+    const data = action + ":" + id;
+    expect(commandAction(link.searchParams.get("text")!, bot)).toBe(data);
+    expect(commandAction("/start " + action + "_" + id, bot)).toBe(data);
+    expect(commandAction("/" + action + "@SampleBot  " + id, bot)).toBe(data);
+    expect(commandAction("/" + action + "@OtherBot " + id, bot)).not.toBe(data);
+    expect(commandAction("/start " + action + "_" + "a".repeat(65), bot)).toBe(
+      "unavailable",
+    );
+  }
+});
+
+it("opens only the requested subscription and waits for a payment callback", async () => {
+  const { e, first, second, send, calls, click } = await subscriptions();
+  const list = await send("/renew");
+  expect(JSON.stringify(list.reply_markup)).toContain("renew:" + first.id);
+  expect(JSON.stringify(list.reply_markup)).toContain("renew:" + second.id);
+  for (const command of [
+    "/start renew_" + first.id,
+    "/start@SampleBot   renew_" + first.id,
+    "/renew\t" + first.id,
+  ]) {
+    const before = calls.length;
+    const card = await send(command);
+    expect(
+      calls.slice(before).filter((c) => c.path.endsWith("/sendMessage")),
+    ).toHaveLength(1);
+    expect(card.disable_notification).toBe(true);
+    expect(card.text).toContain("تمدید");
+    expect(card.text).toContain(first.id);
+    expect(JSON.stringify(card)).not.toContain(second.id);
+    expect(card.reply_markup.inline_keyboard[0][0].callback_data).toBe(
+      "mode:" + first.id + ":incremental",
+    );
+  }
+  const methods = await click("mode:" + first.id + ":full");
+  expect(await rows(e, "SELECT id FROM orders")).toHaveLength(2);
+  await click(methods.reply_markup.inline_keyboard[0][0].callback_data);
+  expect(
+    await required(e, "SELECT subscription_id FROM orders WHERE kind='renew'"),
+  ).toEqual({ subscription_id: first.id });
+});
+
+it("carries the subscription into a new ticket only after the customer writes", async () => {
+  const { e, second, send, click, calls } = await subscriptions();
+  await click("ticket:0");
+  const card = await send("/support " + second.id);
+  expect(card.text).toContain("Plus");
+  expect(card.text).toContain(second.id);
+  expect(card.disable_notification).toBe(true);
+  expect(await rows(e, "SELECT id FROM tickets")).toEqual([]);
+  const create = card.reply_markup.inline_keyboard[0][0].callback_data;
+  expect((await click(create)).text).toContain(second.id);
+  await send("اتصال برقرار نمی‌شود");
+  const { body } = await required<{ body: string }>(
+    e,
+    "SELECT body FROM ticket_messages",
+  );
+  expect(body).toContain(second.id);
+  expect(body).toContain("اتصال برقرار نمی‌شود");
+  expect(
+    calls.findLast((c) => c.body?.chat_id === e.OWNER_ID)?.body.text,
+  ).toContain(second.id);
+  expect((await send("/start support")).text).not.toContain(second.id);
+});
+
+it("keeps the requested action when the customer must first join the channel", async () => {
+  const { e, first, api, send, click } = await subscriptions();
+  await saveSettings(e, {
+    force_join_enabled: true,
+    force_join_channel: "@store",
+  });
+  const upstream = api.getMockImplementation()!;
+  let status = "left";
+  api.mockImplementation((url, opts) =>
+    url.endsWith("/getChatMember")
+      ? Promise.resolve(Response.json({ ok: true, result: { status } }))
+      : upstream(url, opts),
+  );
+  const join = await send("/start renew_" + first.id);
+  expect(join.text).toContain("@store");
+  expect(join.text).not.toContain("Plus");
+  const resume = join.reply_markup.inline_keyboard[1][0].callback_data;
+  expect((await click(resume)).text).toContain("@store");
+  status = "member";
+  expect((await click(resume)).text).toContain(first.id);
+});
+
+it("does not disclose a subscription or run arbitrary commands from a link", async () => {
+  const { e, first, send, click } = await subscriptions();
+  for (const action of ["renew", "support"]) {
+    for (const id of [2, 99]) {
+      const other = await send("/start " + action + "_" + first.id, id);
+      expect(JSON.stringify(other)).not.toContain("Plus");
+      expect(JSON.stringify(other)).not.toContain(first.id);
+      expect(other.reply_markup.inline_keyboard[0][0].callback_data).toBe(
+        "services",
+      );
+    }
+  }
+  expect((await click("ticket:0:" + first.id, 2)).text).not.toContain("Plus");
+  expect(await rows(e, "SELECT * FROM events WHERE key='fsm:2'")).toEqual([]);
+  await run(
+    e,
+    "UPDATE subscriptions SET status='deleted' WHERE id=?",
+    first.id,
+  );
+  for (const payload of [
+    "renew_" + first.id,
+    "support_" + first.id,
+    "renew_",
+    "renew_bad:full",
+    "pay:wallet:1",
+    "constructor",
+  ]) {
+    const result = await send("/start " + payload);
+    expect(JSON.stringify(result)).not.toMatch(
+      /mode:|Plus|ورودی معتبر نیست|درخواست انجام نشد/,
+    );
+  }
+  expect(await rows(e, "SELECT id FROM orders")).toHaveLength(2);
+});
 
 it("registers the customer default and separate owner and database admin Mini Apps", async () => {
   const { e, menus, send, keyboard, tap } = chat();

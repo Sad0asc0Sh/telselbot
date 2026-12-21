@@ -563,7 +563,9 @@ it("hides trial renewal and rejects an old renewal destination consistently", as
       e,
     )
   ).text();
-  expect(html).not.toContain("?start=renew_");
+  expect(html).not.toContain("?text=%2Frenew");
+  expect(html.match(/\?text=%2Fsupport%20/g)).toHaveLength(3);
+  expect(html).toContain("?text=%2Fsupport%20" + o.id);
 });
 it("streams the DNS archive with the exact multipart length and intact bytes", async () => {
   const { e, api } = await store();

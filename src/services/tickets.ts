@@ -1,5 +1,15 @@
-import { field, integer, query, required, rows, run, type Env } from "../core";
+import {
+  check,
+  field,
+  integer,
+  query,
+  required,
+  rows,
+  run,
+  type Env,
+} from "../core";
 import { btn, escHtml, send } from "../telegram/api";
+import { subscriptionSummary } from "./subscriptions";
 export async function messages(e: Env, id: number, uid?: number) {
   await required(
     e,
@@ -22,10 +32,16 @@ export async function ticket(
   id: number,
   text: string,
   admin = false,
+  subscription?: string,
 ) {
-  const body = field(text, 1800);
+  let body = field(text, 1800);
   const now = Date.now();
   if (!id && !admin) {
+    if (subscription) {
+      const sub = await subscriptionSummary(e, uid, subscription);
+      check(sub, "missing", 404);
+      body = `📦 ${sub.name} · 🆔 ${sub.id}\n${body}`;
+    }
     const out = await e.DB.batch([
       query(
         e,

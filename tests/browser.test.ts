@@ -265,14 +265,14 @@ it.skipIf(!existsSync(browserPath))(
 );
 
 it.skipIf(!existsSync(browserPath))(
-  "renders portal logos and subscription QR when static image and qr.js routes return 404",
+  "renders the standalone portal, QR and Telegram commands even behind the proxy",
   async () => {
     const browser = await chromium.launch({
       executablePath: browserPath,
       headless: true,
     });
     const e = env();
-    panels();
+    const mock = panels();
     try {
       await seed(e);
       await adjust(e, 1, 200, "init");
@@ -314,7 +314,41 @@ it.skipIf(!existsSync(browserPath))(
       });
       const p = await context.newPage();
       p.setDefaultTimeout(3500);
+      await p.route("https://t.me/**", (r) => r.fulfill({ status: 204 }));
+      await p.addInitScript(`
+        Object.defineProperty(navigator, "vibrate", {
+          value: () => document.documentElement.setAttribute("data-vibrated", "yes"),
+        });
+        Object.defineProperty(navigator, "clipboard", {
+          value: { writeText: async (text) => document.documentElement.setAttribute("data-copied", text) },
+        });
+      `);
+      const clickCommand = async (selector: string, action: string) => {
+        const count = mock.calls.length;
+        const link = p.locator(selector);
+        const command = "/" + action + " " + order.id;
+        expect(await link.getAttribute("title")).toBe(command);
+        const [request] = await Promise.all([
+          p.waitForRequest("https://t.me/**"),
+          link.click(),
+        ]);
+        expect(request.method()).toBe("GET");
+        expect(request.headers().referer).toBeUndefined();
+        expect(request.url()).toBe("https://t.me/samplebot?text=" + encodeURIComponent(command));
+        expect(mock.calls).toHaveLength(count);
+        expect(await p.locator("#command-copy code").innerText()).toBe(command);
+        expect(await p.locator("#command-copy button").getAttribute("data-copy-val")).toBe(command);
+        expect(await p.locator("html").getAttribute("data-vibrated")).toBeNull();
+      };
       await p.goto(e.PUBLIC_URL + "/s/" + sub.sub_token + "?view=page");
+      expect(await p.locator("#command-hint").innerText()).toContain("ارسال");
+      expect(await p.locator("#command-copy").isVisible()).toBe(false);
+      await clickCommand(".action-card.renew", "renew");
+      await clickCommand(".promo-btn:not(.primary)", "support");
+      if (process.env.SCREENSHOTS) {
+        mkdirSync(".local", { recursive: true });
+        await p.locator(".promo-card").screenshot({ path: ".local/portal-commands-fa.png" });
+      }
       await p.waitForFunction(
         "Array.from(document.querySelectorAll('img')).every((img) => img.complete && img.naturalWidth > 0)",
       );
@@ -337,6 +371,29 @@ it.skipIf(!existsSync(browserPath))(
       await p.waitForFunction(
         "Array.from(document.querySelectorAll('img')).every((img) => img.complete && img.naturalWidth > 0 && img.src.startsWith('data:image/'))",
       );
+      // A paired browser has a portal cookie, but no Telegram user session.
+      e.PORTAL_PASSWORDS = "1";
+      const { shortPortal } = await import("../src/services/portal-access");
+      const { approvePair } = await import("../src/services/portal-pair");
+      const alias = (await shortPortal(e, order.id))!.url;
+      await p.goto(alias);
+      await p.locator("[data-pair-start] button").click();
+      const challenge = await p.locator("#portal-pair").getAttribute("data-challenge");
+      expect(await approvePair(e, challenge!, 1)).toBe(true);
+      await p.locator(".promo-btn.primary").waitFor({ timeout: 8000 });
+      await clickCommand(".promo-btn.primary", "renew");
+      await clickCommand(".promo-btn:not(.primary)", "support");
+      expect(await p.locator("html").getAttribute("data-copied")).toBeNull();
+      await p.locator("#command-copy button").click();
+      expect(await p.locator("html").getAttribute("data-copied")).toBe("/support " + order.id);
+      expect(await p.locator("html").getAttribute("data-vibrated")).toBeNull();
+      await p.setViewportSize({ width: 1280, height: 800 });
+      await p.goto(alias + "?lang=en");
+      expect(await p.locator("#command-hint").innerText()).toContain("Send");
+      if (process.env.SCREENSHOTS)
+        await p.locator(".promo-card").screenshot({ path: ".local/portal-commands-en.png" });
+      await clickCommand(".footer-links a:first-child", "renew");
+      await clickCommand(".footer-links a:last-child", "support");
       expect(errors).toEqual([]);
     } finally {
       await browser.close();

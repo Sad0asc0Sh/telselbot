@@ -1,5 +1,5 @@
-import { renewalCard, statusDot, supportCard } from "./cards";
-import { commandAction } from "./commands";
+import { statusDot, subscriptionMenu } from "./cards";
+import { afterJoin, botUsername, commandAction } from "./commands";
 import {
   audit,
   base,
@@ -41,6 +41,7 @@ import { links, notifyOrder, service } from "../payments/fulfill";
 import { adminWrite } from "../services/admin";
 import { restoreTelegram, sendBackup } from "../services/backup";
 import { ticket, messages, setTicketStatus } from "../services/tickets";
+import { subscriptionSummary } from "../services/subscriptions";
 import { options } from "../providers";
 import { sharedUsage, usage } from "../portal";
 import { metered } from "../services/quota";
@@ -90,7 +91,7 @@ export interface Update {
   message?: Message;
   callback_query?: { from: Person; id: string; data: string; message: Message };
 }
-type State = { action: string; intent?: Intent; value?: string };
+type State = { action: string; intent?: Intent; value?: string; subscription?: string };
 type Item = { id: number; name: string };
 const digits = (s: string) =>
   s.replace(/[۰-۹٠-٩]/g, (c) => String(c.charCodeAt(0) & 15));
@@ -151,22 +152,28 @@ export async function processUpdate(e: Env, update: Update) {
     ]);
     const l = await locale(e, u.lang);
     t = l.t;
+    const text = m.text?.trim() || "";
+    const command = !cb && text.startsWith("/")
+      ? commandAction(text, botUsername(e, s))
+      : undefined;
+    if (command === "ignoreCommand") return;
     if (!admin && !(await joined(e, s, who.id))) {
       const ch = s.force_join_channel;
+      const resume = afterJoin(cb?.data || command);
       await send(
         e,
         who.id,
         `📢 <b>${escHtml(t.join)}</b>\n${DIV}\n${escHtml(ch)}`,
         [
           [urlBtn("📢 " + ch, "https://t.me/" + ch.slice(1), "primary")],
-          [btn("✅ " + t.check, "home", "success")],
+          [btn("✅ " + t.check, resume, "success")],
         ],
         undefined,
-        { parse_mode: "HTML" },
+        { parse_mode: "HTML", silent: resume !== "home" },
       );
       return;
     }
-    await handle(e, u, update, s, t, admin, who);
+    await handle(e, u, update, s, t, admin, who, command);
   } catch (err) {
     await send(
       e,
@@ -187,6 +194,7 @@ async function handle(
   t: Settings,
   admin: boolean,
   who: Person,
+  command?: string,
 ) {
   const uid = u.telegram_id,
     cb = update.callback_query,
@@ -202,11 +210,9 @@ async function handle(
     text && !text.startsWith("/")
       ? await keyboardAction(e, uid, text)
       : undefined;
-  let data = cb?.data || tapped || "";
-  if (text.startsWith("/")) data = commandAction(text, s.bot_username || e.BOT_USERNAME);
-  if (data === "ignoreCommand") return;
+  const data = command || cb?.data || tapped || "";
   const [action, a, b] = data.split(":");
-  const start = /^\/start(?:\s|$)/.test(text);
+  const start = action === "home" && !!command;
   const syncMenu = (labels: Settings) =>
     setMenuButton(e, s, labels, { id: uid, admin, force: start }).catch(
       () => undefined,
@@ -220,7 +226,7 @@ async function handle(
     showKeyboard(e, uid, message, mainButtons(s, t, admin).keyboard, {
       onlyIfChanged,
     });
-  if (start || (action === "home" && !tapped))
+  if (action === "home" && !tapped)
     await showMainKeyboard(escHtml(t.keyboardHint), !!cb).catch(() => undefined);
   const home = [btn("🏠 " + t.home, "home")];
   const backTo = (target: string, label = t.back) => [
@@ -234,6 +240,7 @@ async function handle(
       fresh?: boolean;
       nav?: Button[];
       inline?: boolean;
+      silent?: boolean;
     } = {},
   ) => {
     const nav = opts.nav || home;
@@ -251,10 +258,15 @@ async function handle(
       {
         parse_mode: "HTML",
         protect_content: opts.protect_content,
+        silent: opts.silent,
         edit: opts.fresh ? undefined : editId,
       },
     );
   };
+  const unavailable = () =>
+    say(escHtml(t.subscriptionUnavailable), [[btn("📦 " + t.services, "services")]], {
+      silent: true,
+    });
   const state = async (
     st: State,
     prompt: string,
@@ -460,7 +472,7 @@ async function handle(
     }
     if (st.action === "ticket") {
       check(on(s, "support_ticket_new_enabled"));
-      const out = await ticket(e, uid, Number(v), text);
+      const out = await ticket(e, uid, Number(v), text, false, st.subscription);
       return say(
         `✅ <b>${escHtml(t.saved)}</b> · <code>#${out.id}</code>`,
         [[btn("📂 #" + out.id, "ticket:" + out.id)]],
@@ -716,8 +728,20 @@ async function handle(
     return say(services.length
       ? (isFa ? "کدام سرویس را تمدید می‌کنید؟" : "Which service do you want to renew?")
       : (isFa ? "سرویسی برای تمدید ندارید." : "You have no renewable services."),
-      services.map((service) => [btn(service.name, "renew:" + service.id)]),
+      services.map((service) => [btn(service.name + " · " + service.id, "renew:" + service.id)]),
       { nav: backTo("services", t.services) });
+  }
+
+  if (action === "unavailable") return unavailable();
+  if (action === "support" || (action === "renew" && a)) {
+    const menu = await subscriptionMenu(
+      e, u, s, t, action, a, admin && !!cb && action === "renew",
+    );
+    if (!menu) return unavailable();
+    return say(menu.text, menu.buttons, {
+      nav: a ? menu.nav : home,
+      silent: !!a,
+    });
   }
 
   if (action === "services" || action === "inspect") {
@@ -763,26 +787,24 @@ async function handle(
     ? "ورود با رمز حذف شد. از «سرویس‌های من» آدرس پنل را باز کنید."
     : "Password sign-in was removed. Open the portal from My Services.");
 
-  if (action === "inq" || action === "service" || action === "renew" || action === "mode") {
+  if (action === "inq" || action === "service" || action === "mode") {
     const sub = await service(e, a);
     check(sub.telegram_id === uid || admin, "auth");
     const manage = admin && sub.telegram_id !== uid;
-    if ((action === "renew" || action === "mode") && sub.trial)
+    if (action === "mode" && sub.trial)
       return say(`⚠️ ${escHtml(t.trialNoRenew)}`, [], {
         nav: backTo("service:" + a),
       });
     if (action === "mode") {
       check(!manage, "auth");
+      if (sub.status === "deleted" || sub.status === "processing")
+        return unavailable();
       return methods({
         subscription: a,
         mode: b as Intent["mode"],
         method: "wallet",
         key,
       });
-    }
-    if (action === "renew") {
-      const card = await renewalCard(e, a, sub.plan_id, u.lang, t, manage);
-      return say(card.text, card.buttons, { nav: backTo("service:" + a) });
     }
     const ls = await links(e, a);
     const values = await Promise.all(
@@ -894,11 +916,6 @@ async function handle(
     });
   }
 
-  if (action === "support") {
-    const card = await supportCard(e, uid, s, t, isFa);
-    return say(card.text, card.buttons);
-  }
-
   if (action === "tclose" || action === "treopen") {
     const tid = integer(a);
     const next = action === "tclose" ? "closed" : "open";
@@ -912,6 +929,10 @@ async function handle(
   if (action === "ticket" || (action === "aticket" && admin)) {
     const tid = integer(a, 0);
     const isAdminView = action === "aticket";
+    const subscription = !tid && !isAdminView ? b : undefined;
+    if (!tid) check(on(s, "support_ticket_new_enabled"), "disabled");
+    if (subscription && !(await subscriptionSummary(e, uid, subscription)))
+      return unavailable();
     const row = tid
       ? await one<{ status: string; telegram_id: number }>(
           e,
@@ -931,7 +952,10 @@ async function handle(
             `${x.admin ? "🛠 <b>" + escHtml(t.supportReply) + ":</b>" : "👤 <b>" + escHtml(isAdminView ? t.user : t.youLabel) + ":</b>"} ${escHtml(x.body)}`,
           ),
         ]
-      : [`🎫 <b>${escHtml(t.newTicket)}</b>`];
+      : [
+          `🎫 <b>${escHtml(t.newTicket)}</b>`,
+          ...(subscription ? [`🆔 ${escHtml(t.subscriptionId)}: <code>${escHtml(subscription)}</code>`] : []),
+        ];
     const extraBtns: Button[][] = tid
       ? [
           [
@@ -947,10 +971,10 @@ async function handle(
       });
     }
     return state(
-      { action: isAdminView ? "reply" : "ticket", value: String(tid) },
+      { action: isAdminView ? "reply" : "ticket", value: String(tid), subscription },
       lines.join("\n") + `\n\n✍️ ${escHtml(t.message)}:`,
       extraBtns,
-      { nav: backTo(isAdminView ? "adm:tickets" : "support") },
+      { nav: backTo(isAdminView ? "adm:tickets" : subscription ? "support:" + subscription : "support") },
     );
   }
 

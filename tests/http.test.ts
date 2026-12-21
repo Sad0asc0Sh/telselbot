@@ -79,6 +79,98 @@ it("sends the configured announcement as a base64 subscription header", async ()
     "base64:" + btoa("Maintenance"),
   );
 });
+it("uses the same scoped Telegram links on the portal, alias and raw profiles", async () => {
+  const { e, req, path, o, mock } = await fixture();
+  e.BOT_USERNAME = " @SampleBot ";
+  const bot = "https://t.me/SampleBot";
+  await saveSettings(e, { dsub_support_url: "https://t.me/samplebot" });
+  for (const page of [path, path.replace("/s/", "/sub/smart/")]) {
+    const html = await (await req(page + "?view=page")).text();
+    const links = Array.from(
+      html.matchAll(/href="(https:\/\/t\.me\/[^"]+)"/g),
+      (m) => m[1],
+    );
+    expect(links.sort()).toEqual([
+      ...Array(3).fill(bot + "?text=%2Frenew%20" + o.id),
+      ...Array(2).fill(bot + "?text=%2Fsupport%20" + o.id),
+    ]);
+    for (const link of links) {
+      expect(new URL(link).searchParams.get("text")).toMatch(/^\/(renew|support) /);
+      expect(link).not.toContain(path.slice(3));
+    }
+    expect((await req(page)).headers.get("support-url")).toBe(
+      bot + "?text=%2Fsupport%20" + o.id,
+    );
+  }
+  await saveSettings(e, { dsub_support_url: "https://help.example/contact" });
+  expect((await req(path)).headers.get("support-url")).toBe(
+    "https://help.example/contact",
+  );
+  expect(
+    mock.calls.filter((c) => c.path.endsWith("/sendMessage")),
+  ).toHaveLength(0);
+});
+it("can discover a missing bot username once without sending any messages", async () => {
+  const { e, req, path, o, mock } = await fixture();
+  delete e.BOT_USERNAME;
+  const html = await (await req(path + "?view=page")).text();
+  expect(html).toContain("https://t.me/samplebot?text=%2Frenew%20" + o.id);
+  expect((await req(path)).headers.get("support-url")).toBe(
+    "https://t.me/samplebot?text=%2Fsupport%20" + o.id,
+  );
+  expect(mock.calls.filter((c) => c.path.endsWith("/getMe"))).toHaveLength(1);
+});
+it("keeps both action IDs when Telegram cannot provide a username", async () => {
+  const { e, req, path, o } = await fixture();
+  delete e.BOT_USERNAME;
+  e.BOT_TOKEN = "";
+  const html = await (await req(path + "?view=page")).text();
+  expect(html).toContain('data-copy-val="/renew ' + o.id + '"');
+  expect(html).toContain('data-copy-val="/support ' + o.id + '"');
+  expect(html).not.toContain("/mini?");
+  expect(html).not.toContain("https://t.me/");
+});
+it("round-trips actual browser links through the Telegram webhook exactly once", async () => {
+  const { e, req, o, mock, path, tasks } = await fixture(false);
+  const page = await (await req(path + "?view=page")).text();
+  const actions = new Set(
+    Array.from(page.matchAll(/href="(https:\/\/t\.me\/[^"]+)"/g), (m) =>
+      new URL(m[1]).searchParams.get("text"),
+    ),
+  );
+  expect(actions.size).toBe(2);
+  let update_id = 10;
+  for (const payload of actions) {
+    update_id++;
+    const post = () =>
+      req("/webhook/telegram", {
+        method: "POST",
+        headers: { "X-Telegram-Bot-Api-Secret-Token": e.WEBHOOK_SECRET },
+        body: JSON.stringify({
+          update_id,
+          message: {
+            from: { id: 1 },
+            chat: { id: 1 },
+            text: payload,
+          },
+        }),
+      });
+    await Promise.all([post(), post()]);
+    await Promise.all(tasks.splice(0));
+    const message = mock.calls.at(-1)!.body;
+    expect(message.text).toContain(o.id);
+    expect(message.text).toContain(
+      payload?.startsWith("/renew ") ? "تمدید" : "پشتیبانی",
+    );
+    expect(message.reply_markup.inline_keyboard[0][0].callback_data).toBe(
+      payload?.startsWith("/renew ") ? "mode:" + o.id + ":incremental" : "ticket:0:" + o.id,
+    );
+    expect(message.disable_notification).toBe(true);
+  }
+  expect(
+    mock.calls.filter((c) => c.path.endsWith("/sendMessage")),
+  ).toHaveLength(2);
+});
 it("returns configured public DNS in plain text and provisions nothing before activation", async () => {
   const { req, path, e, o, mock } = await fixture(false);
   expect((await links(e, o.id))[0].status).toBe("pending_ip");
@@ -257,62 +349,25 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const page = await req(alias, { headers: { ...edge, cookie } });
   const portalHtml = await page.text();
   expect(portalHtml).toContain("vless://test");
-  expect(portalHtml).toContain('id="telegram-handoff"');
-  expect(portalHtml).toContain('name="command" value="/renew"');
-  expect(portalHtml).toContain('name="command" value="/support"');
+  expect(portalHtml).not.toContain('id="telegram-handoff"');
   expect(portalHtml).toContain('class="promo-btn primary"');
-  expect(portalHtml).toContain('تمدید ساب');
-  expect(portalHtml).not.toContain('telegram-handoff-status');
-  expect(portalHtml).not.toContain('فرمان‌های دستی تلگرام');
-  expect(portalHtml).not.toContain("t.me/samplebot?text=");
-  const handoff = (action: string, authorized: boolean, origin = e.PORTAL_EDGE_ORIGIN, inline = false) => req(alias + "/access", {
-    method: "POST", headers: { ...edge, Origin: origin!, ...(authorized ? { Cookie: cookie } : {}), ...(inline ? { Accept: "application/json" } : {}) },
-    body: new URLSearchParams({ mode: "telegram", command: action }),
-  });
-  expect((await handoff("/renew", false)).status).toBe(403);
-  expect((await handoff("/renew", true, "https://untrusted.example")).status).toBe(403);
-  const orderCount = (await rows(e, "SELECT id FROM orders")).length;
-  const relay = await handoff("/renew", true);
-  expect(relay.status).toBe(303);
-  expect(relay.headers.get("Location")).toBe("https://t.me/samplebot");
-  expect(await relay.text()).not.toContain("Continue in Telegram");
-  const renewal = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && JSON.stringify(x.body).includes("mode:" + o.id + ":full"));
-  expect(renewal?.body.chat_id).toBe(1);
-  expect(renewal?.body.disable_notification).toBe(true);
-  expect(renewal?.body.text).toMatch(/^🔄 <b>تمدید — /);
-  expect(renewal?.body.text).not.toContain("/renew");
-  expect(renewal?.body.text).not.toContain("کد اشتراک:");
-  expect((await handoff("/renew other-subscription", true)).status).toBe(400);
-  expect((await rows(e, "SELECT id FROM orders"))).toHaveLength(orderCount);
-  const supportRelay = await handoff("/support", true);
-  expect(supportRelay.status).toBe(303);
-  expect(supportRelay.headers.get("Location")).toBe("https://t.me/samplebot");
-  const support = mock.calls.findLast((x) => x.path.endsWith("/sendMessage"));
-  expect(support?.body.chat_id).toBe(1);
-  expect(support?.body.disable_notification).toBe(true);
-  expect(support?.body.text).toMatch(/^📞 <b>پشتیبانی<\/b>/);
-  expect(support?.body.text).not.toContain("/support");
-  const inline = await handoff("/renew", true, e.PORTAL_EDGE_ORIGIN, true);
-  expect(inline.status).toBe(200);
-  expect(inline.headers.has("Location")).toBe(false);
-  expect(await inline.json()).toEqual({ delivered: true });
-  expect(mock.calls.findLast((x) => x.path.endsWith("/sendMessage"))?.body.disable_notification).toBe(true);
-
-  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) =>
-    new URL(url).hostname === "api.telegram.org"
-      ? Response.json({ ok: false }, { status: 502 })
-      : mock.api(url, options),
-  );
-  try {
-    const undelivered = await handoff("/support", true);
-    expect(undelivered.status).toBe(502);
-    expect(undelivered.headers.has("Location")).toBe(false);
-    expect(await undelivered.text()).toContain("ارسال درخواست تأیید نشد");
-  } finally {
-    vi.stubGlobal("fetch", mock.api);
+  expect(portalHtml).not.toContain("?start=");
+  for (const action of ["renew", "support"]) {
+    const command = "/" + action + " " + o.id;
+    expect(portalHtml).toContain('href="https://t.me/samplebot?text=' + encodeURIComponent(command) + '"');
+    expect(portalHtml).toContain('title="' + command + '"');
   }
-
-
+  const before = mock.calls.length;
+  const oldTab = await req(alias + "/access", {
+    method: "POST",
+    headers: { ...edge, Origin: e.PORTAL_EDGE_ORIGIN, Cookie: cookie },
+    body: new URLSearchParams({ mode: "telegram", command: "/renew" }),
+  });
+  expect(oldTab.status).toBe(303);
+  expect(oldTab.headers.get("Location")).toBe(alias);
+  expect(mock.calls).toHaveLength(before);
+  expect((await post({ mode: "telegram", command: "/support" })).status).toBe(403);
+  expect((await post({ mode: "telegram" }, "https://untrusted.example")).status).toBe(403);
   expect((await req(path + "?view=page", { headers: edge })).headers.get("Location")).toBe(alias);
   const raw = await req(path + "?raw=1", { headers: edge });
   expect(atob(await raw.text())).toContain("vless://");
@@ -335,19 +390,19 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect((await post({ mode: "pair-poll", ...second })).status).toBe(410);
 });
 
-it("preserves the original Telegram actions without a portal session", async () => {
+it("uses command drafts for signed-out browsers and the configured recovery bot", async () => {
   const { e, req, path, o } = await fixture();
   const page = await (await req(path + "?view=page")).text();
-  expect(page).toContain('href="https://t.me/samplebot?start=renew_' + o.id + '"');
-  expect(page).toContain('href="https://t.me/samplebot?start=support"');
+  expect(page).toContain('href="https://t.me/samplebot?text=%2Frenew%20' + o.id + '"');
+  expect(page).toContain('href="https://t.me/samplebot?text=%2Fsupport%20' + o.id + '"');
   expect(page).not.toContain('فرمان‌های دستی تلگرام');
   expect(page).not.toContain('id="telegram-handoff"');
-  expect(page).not.toContain("t.me/samplebot?text=");
+  expect(page).not.toContain("t.me/samplebot?start=");
   await run(e, "INSERT OR REPLACE INTO settings(key,value) VALUES('bot_username','customerbot')");
   await e.CACHE.delete("settings");
   e.BOT_USERNAME = "";
   const signIn = await (await req("/s/probeAbc123")).text();
-  expect(signIn).toContain('href="https://t.me/customerbot"');
+  expect(signIn).toContain('href="https://t.me/customerbot?text=%2Fservices"');
   expect(signIn).toContain("<bdi>/services</bdi>");
   await saveSettings(e, { dsub_support_url: "https://support.example/help" });
   const updated = await (await req(path + "?view=page")).text();

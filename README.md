@@ -46,6 +46,10 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 
 After upgrading, run **Set Telegram webhook** once to set the default for all chats. Each chat also refreshes its own panel button on interaction. Send `/start` to restore the keyboard. Tap the keyboard icon in the message field to reopen it. You can choose a category and plan, check services or contact support inside Telegram. Payment confirmation, copy buttons and links remain on the message. Use `/admin` for quick admin actions.
 
+On the subscription page, **Renew** and **Support** [prepare a Telegram message](https://core.telegram.org/api/links#public-username-links) with `/renew <id>` or `/support <id>` for that subscription. Tap **Send** from the account that bought the service. The bot then opens the matching menu. Opening a menu never charges the wallet or creates a ticket. A separately configured support address opens directly.
+
+If Telegram leaves the message field empty, return to the subscription page and copy the command shown above the buttons. You can also send `/renew` to choose a service. Keep the private subscription URL and token out of chat.
+
 ## Panel setup
 
 | Panel | Base URL | Additional setup |
@@ -76,6 +80,10 @@ For local work copy `.dev.vars.example` to `.dev.vars`, fill test values, then r
 دکمهٔ کنار کادر پیام برای مالک و مدیران ثبت‌شده **پنل مدیریت** و برای مشتری **پنل من** را باز می‌کند. با خاموش کردن مینی‌اپ، منوی فرمان‌ها برای مشتریان جایگزین آن می‌شود. ربات هنگام تعامل بعدی، دکمهٔ هر گفت‌وگو را با نقش و تنظیمات فعلی هماهنگ می‌کند.
 
 برای خرید داخل تلگرام، آیکون صفحه‌کلید کنار کادر پیام را لمس کنید. از **خرید سرویس** به دسته و سپس طرح بروید. از همین صفحه‌کلید می‌توانید سرویس‌ها، کیف پول و پشتیبانی را باز کنید. تأیید پرداخت، کپی و باز کردن لینک با دکمه‌های زیر پیام انجام می‌شود. با `/start` می‌توانید صفحه‌کلید را دوباره نمایش دهید.
+
+در پنل اشتراک، دکمه‌های **تمدید ساب** و **پشتیبانی** فرمان `/renew <id>` یا `/support <id>` را با شناسهٔ همان اشتراک [در چت تلگرام آماده می‌کنند](https://core.telegram.org/api/links#public-username-links). با حساب خریدار روی **ارسال** بزنید تا ربات منوی مربوط را باز کند. باز شدن منو به‌تنهایی باعث پرداخت یا ثبت تیکت نمی‌شود. اگر مدیر نشانی پشتیبانی جداگانه‌ای تنظیم کرده باشد، همان نشانی باز می‌شود.
+
+اگر کادر پیام خالی ماند، به پنل اشتراک برگردید و فرمان نمایش‌داده‌شده بالای دکمه‌ها را کپی کنید. با ارسال `/renew` هم می‌توانید سرویس را انتخاب کنید. لینک خصوصی ساب و توکن آن را در پیام ننویسید.
 
 ۴. در بخش پنل‌ها، دامنهٔ HTTPS با گواهی معتبر یا Cloudflare Tunnel و مسیر مخفی پنل را مطابق جدول بالا ثبت کنید. آی‌پی خام و گواهی خودامضا پذیرفته نمی‌شوند. برای 3X-UI توکن API و پایهٔ لینک عمومی اشتراک را وارد کنید. در dn3-ui گزینه‌های API و Whitelist و شنونده‌های موردنظر را فعال کنید. بعد از آزمایش اتصال، دسته و طرح بسازید و ورودی‌ها یا گروه‌ها را انتخاب کنید. مبلغ‌ها به تومان هستند.
 

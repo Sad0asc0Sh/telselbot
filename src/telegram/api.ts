@@ -1,7 +1,7 @@
-import { base, check, field, getKV, one, putKV, rows, run, type Env } from "../core";
+import { base, cache, check, field, getKV, one, putKV, rows, run, type Env } from "../core";
 import { on, settings, type Settings } from "../config/settings-schema";
 import { dict } from "../i18n";
-import { commandMenu } from "./commands";
+import { botUsername, commandMenu } from "./commands";
 export type ButtonStyle = "primary" | "success" | "danger";
 export interface Button {
   text: string;
@@ -60,6 +60,21 @@ export async function telegram<T = unknown>(
   check(out.ok, "upstream", 502);
   return out.result;
 }
+
+export async function resolveBotUsername(e: Env, s: Settings) {
+  const configured = botUsername(e, s);
+  if (configured || !e.BOT_TOKEN) return configured;
+  return cache(
+    e,
+    "telegram:username",
+    async () => {
+      const me = await telegram<{ username: string }>(e, "getMe", {});
+      return botUsername(e, { bot_username: me.username });
+    },
+    3600,
+  ).catch(() => "");
+}
+
 export interface SendOptions {
   parse_mode?: "HTML" | null;
   protect_content?: boolean;

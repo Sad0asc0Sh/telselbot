@@ -1,4 +1,28 @@
-import { rows, run, type Env, type Link } from "../core";
+import { one, rows, run, type Env, type Link, type Plan } from "../core";
+
+type SubscriptionSummary = Pick<
+  Plan,
+  "name" | "price" | "volume_gb" | "duration_days" | "trial" | "enabled"
+> & { id: string; telegram_id: number };
+
+export function subscriptionSummary(
+  e: Env,
+  uid: number,
+  id: string,
+  manage = false,
+) {
+  return one<SubscriptionSummary>(
+    e,
+    `SELECT s.id, p.name, p.price, p.volume_gb, p.duration_days, s.telegram_id,
+            (p.trial=1 OR o.kind='trial') AS trial, (p.enabled AND c.enabled) AS enabled
+       FROM subscriptions s JOIN orders o ON o.id=s.order_id
+       JOIN plans p ON p.id=s.plan_id JOIN categories c ON c.id=p.category_id
+      WHERE s.id=? AND (s.telegram_id=? OR ?=1) AND s.status NOT IN ('deleted','processing')`,
+    id,
+    uid,
+    Number(manage),
+  );
+}
 
 export const links = (e: Env, id: string) =>
   rows<Link>(

@@ -107,6 +107,12 @@ const text: Record<string, [string, string]> = {
   order: ["سفارش", "Order"],
   transactions: ["گردش حساب", "Transactions"],
   renew: ["تمدید", "Renew"],
+  subscriptionId: ["شناسهٔ اشتراک", "Subscription ID"],
+  renewUnavailable: ["تمدید این اشتراک فعلاً امکان‌پذیر نیست.", "This subscription cannot be renewed right now."],
+  subscriptionUnavailable: [
+    "این اشتراک در حساب فعلی در دسترس نیست. با حساب خریدار وارد شوید یا از «سرویس‌های من» انتخاب کنید.",
+    "This subscription is unavailable in this account. Sign in with the buyer’s account or choose from My services.",
+  ],
   trialNoRenew: [
     "طرح آزمایشی قابل تمدید نیست.",
     "Trial plans cannot be renewed.",
@@ -153,6 +159,7 @@ const text: Record<string, [string, string]> = {
   full: ["بسته جدید و صفر کردن مصرف", "Replace quota and reset usage"],
   carry: ["بسته جدید با انتقال باقیمانده", "Reset usage and carry unused data"],
   support: ["پشتیبانی", "Support"],
+  supportGreeting: ["چطور می‌توانیم کمکتان کنیم؟", "How can we help you?"],
   tickets: ["تیکت‌ها", "Tickets"],
   message: ["پیام", "Message"],
   reply: ["پاسخ", "Reply"],
@@ -496,6 +503,14 @@ const text: Record<string, [string, string]> = {
   ipUnsetShort: ["ثبت نشده", "Not set"],
   dnsEndpointsTitle: ["نشانی‌های اتصال DNS", "DNS connection endpoints"],
   promoCta: ["نیاز به خرید یا تمدید اشتراک دارید؟", "Need to renew or get help with your plan?"],
+  sendBotCommand: [
+    "وقتی چت ربات باز شد، روی «ارسال» بزنید.",
+    "Tap Send when the bot chat opens in Telegram.",
+  ],
+  copyBotCommand: [
+    "برای کپی فرمان روی دکمه بزنید و آن را در چت ربات بفرستید.",
+    "Tap to copy the command, then send it in the bot chat.",
+  ],
   copySubLink: ["کپی لینک ساب", "Copy sub link"],
   copyConfig: ["کپی کانفیگ", "Copy config"],
   qrCodeLabel: ["QR Code", "QR Code"],

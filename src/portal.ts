@@ -38,7 +38,8 @@ import {
 } from "./services/portal-access";
 import { PORTAL_LOGO_DATA_URL, PORTAL_MARK_DATA_URL } from "./portal-assets";
 
-import { telegramAction } from "./telegram/commands";
+import { resolveBotUsername } from "./telegram/api";
+import { externalSupport, telegramAction } from "./telegram/commands";
 
 type C = Context<App>;
 const b64 = (value: string) => encode(encoder.encode(value));
@@ -594,7 +595,6 @@ function renderPortalPage(opts: {
   support: string;
   renewCommand?: string;
   supportCommand?: string;
-  telegramHandoff?: string;
   csrfToken: string;
   shared?: Stats;
   hasVpn: boolean;
@@ -622,7 +622,6 @@ function renderPortalPage(opts: {
     support,
     renewCommand,
     supportCommand,
-    telegramHandoff,
     csrfToken,
     shared,
     hasVpn,
@@ -634,10 +633,20 @@ function renderPortalPage(opts: {
   } = opts;
   const { t } = lang;
   const isFa = lang.code === "fa";
-  const actionButton = (kind: "renew" | "support", css: string, inner: string) =>
-    telegramHandoff && (kind === "renew" ? renewCommand : supportCommand)
-      ? `<button type="submit" form="telegram-handoff" name="command" value="/${kind}" class="${css}">${inner}</button>`
-      : `<a href="${esc(kind === "renew" ? renew : support)}" class="${css}">${inner}</a>`;
+  const hasCommand = (!subTrial && renewCommand) || supportCommand;
+  const hasBotLink = (!subTrial && renewCommand && renew) || (supportCommand && support);
+  const commandHint = hasBotLink ? t.sendBotCommand : hasCommand ? t.copyBotCommand : "";
+  const actionButton = (kind: "renew" | "support", css: string, inner: string) => {
+    const command = kind === "renew" ? renewCommand : supportCommand;
+    const href = kind === "renew" ? renew : support;
+    const attrs = command ? ` title="${esc(command)}" aria-describedby="command-hint"` : "";
+    if (command && css.startsWith("promo-btn"))
+      inner += `<bdi dir="ltr">/${kind}</bdi>`;
+    if (!href && command)
+      return `<button type="button" class="${css}" data-copy-val="${esc(command)}"${attrs}>${inner}</button>`;
+    if (!href) return `<button type="button" class="${css}" disabled>${inner}</button>`;
+    return `<a href="${esc(href)}" class="${css}"${attrs}>${inner}</a>`;
+  };
   const renewButton = (css: string, labelClass = "") => actionButton("renew", css, I.renew + `<span class="${labelClass}">${esc(t.renewSub)}</span>`);
   const supportButton = (css: string, labelClass = "") => actionButton("support", css, I.send + `<span class="${labelClass}">${esc(t.support)}</span>`);
   const pooled = !!shared;
@@ -1105,9 +1114,15 @@ function renderPortalPage(opts: {
   ${dnsCardsHtml}
   ${dnsRecords.length < dnsTotal ? `<div class="ip-status-banner alert">${I.warn}<span>${esc(t.dns)} · ${esc(t.offline)}</span></div>` : ""}
 
-  ${telegramHandoff ? `<form hidden id="telegram-handoff" action="${esc(telegramHandoff)}" method="post"><input type="hidden" name="mode" value="telegram"><input type="hidden" name="lang" value="${esc(lang.code)}"></form>` : ""}
   <section class="promo-card">
-    <div class="promo-text">${s.dsub_notice ? esc(s.dsub_notice) : esc(t.promoCta)}</div>
+    <div class="promo-text">
+      ${s.dsub_notice ? esc(s.dsub_notice) : commandHint ? "" : esc(t.promoCta)}
+      ${commandHint ? `<div id="command-hint">${esc(commandHint)}</div>` : ""}
+      ${hasBotLink ? `<div id="command-copy" hidden>
+        <code dir="ltr"></code>
+        <button type="button" class="ip-copy-btn" data-copy-val="">${I.copy} ${esc(t.copy)}</button>
+      </div>` : ""}
+    </div>
     <div class="promo-buttons">
       ${subTrial ? "" : renewButton("promo-btn primary")}
       ${supportButton("promo-btn")}
@@ -1277,17 +1292,16 @@ export async function portal(c: C) {
   const [sub, s] = await Promise.all([subByToken(e, subToken), settings(e)]);
   const { raw: url, page: legacyUrl } = subscriptionUrls(e, subToken);
   const portalUrl = legacy ? new URL("/s/" + legacy.alias, legacyUrl).href : legacyUrl;
-  const bot = s.bot_username || e.BOT_USERNAME;
-  const supportDraft = s.dsub_support_url ? null : telegramAction(bot, "support");
-  const renewDraft = telegramAction(bot, "renew", sub.id);
-  // Only legacy pages without a signed-in session use Telegram's deep links.
-  const support = s.dsub_support_url || (supportDraft ? supportDraft.url + "?start=support" : base(e));
-  const renew = renewDraft ? renewDraft.url + "?start=renew_" + encodeURIComponent(sub.id)
-    : base(e) + "/mini?renew=" + encodeURIComponent(sub.id);
-  const [items, lang] = await Promise.all([
+  const [bot, items, lang] = await Promise.all([
+    resolveBotUsername(e, s),
     links(e, sub.id),
     locale(e, c.req.query("lang") || sub.lang),
   ]);
+  const contact = externalSupport(s.dsub_support_url, bot);
+  const supportDraft = contact ? null : telegramAction(bot, "support", sub.id);
+  const renewDraft = telegramAction(bot, "renew", sub.id);
+  const support = contact || supportDraft?.url || "";
+  const renew = renewDraft?.url || "";
   const { t } = lang;
   const pooled = sub.quota_bytes !== null;
   const vpn = items.filter((l) => l.kind === "3x-ui" && l.status === "active");
@@ -1361,7 +1375,7 @@ export async function portal(c: C) {
       Object.entries(r.addresses).map(([k, v]) => k + " = " + v),
     );
     if (!parts.length && !addresses.length) return c.text(t.noDnsEndpoint, 503);
-    return rawResponse(parts, addresses, s, portalUrl, support, shared);
+    return rawResponse(parts, addresses, s, portalUrl, support || portalUrl, shared);
   }
   let detected = "";
   try {
@@ -1382,7 +1396,6 @@ export async function portal(c: C) {
       support,
       renewCommand: renewDraft?.text,
       supportCommand: supportDraft?.text,
-      telegramHandoff: session && (renewDraft || supportDraft) ? "/s/" + token + "/access" : undefined,
       csrfToken: await csrf(e, session ? token + ":" + session : token),
       shared,
       hasVpn: items.some((l) => l.kind === "3x-ui"),

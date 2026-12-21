@@ -1,8 +1,9 @@
-import { required, rows, type Env, type Plan } from "../core";
+import { rows, type Env, type User } from "../core";
 import { on, type Settings } from "../config/settings-schema";
-import { btn, escHtml, urlBtn } from "./api";
+import { subscriptionSummary } from "../services/subscriptions";
+import { btn, escHtml, resolveBotUsername, urlBtn, type Button } from "./api";
+import { externalSupport, type SubscriptionAction } from "./commands";
 
-const div = "┄┄┄┄┄┄┄┄┄┄┄";
 export const statusDot = (s: string) =>
   ["active", "fulfilled", "healthy", "open", "approved"].includes(s)
     ? "🟢"
@@ -17,57 +18,88 @@ export const statusDot = (s: string) =>
       ? "🟡"
       : "🔴";
 
-export async function renewalCard(
+// Only an explicit payment or ticket callback can advance past this menu.
+export async function subscriptionMenu(
   e: Env,
-  id: string,
-  plan: number,
-  lang: string,
-  t: Settings,
-  admin = false,
-) {
-  const p = await required<Plan>(
-    e,
-    "SELECT name,price,volume_gb,duration_days FROM plans WHERE id=?",
-    plan,
-  );
-  const prefix = admin ? "ar:" : "mode:";
-  return {
-    text: `🔄 <b>${escHtml(t.renew)} — ${escHtml(p.name)}</b>\n${div}\n💰 <b>${p.price.toLocaleString(lang)} ${escHtml(t.toman)}</b>\n📶 ${p.volume_gb || t.unlimited} GB · ⏳ ${p.duration_days || t.unlimited} ${escHtml(t.days)}`,
-    buttons: [
-      [btn("➕ " + t.incremental, prefix + id + ":incremental")],
-      [btn("🔄 " + t.full, prefix + id + ":full", "primary")],
-      [btn("♻️ " + t.carry, prefix + id + ":carry")],
-    ],
-  };
-}
-
-export async function supportCard(
-  e: Env,
-  uid: number,
+  user: User,
   s: Settings,
   t: Settings,
-  isFa: boolean,
+  action: SubscriptionAction,
+  id?: string,
+  allowManagement = false,
 ) {
+  const uid = user.telegram_id;
+  const sub = id
+    ? await subscriptionSummary(e, uid, id, allowManagement)
+    : null;
+  if (id && !sub) return null;
+  const title = sub ? t[action] + " — " + sub.name : t[action];
+  const heading = [
+    `${action === "renew" ? "🔄" : "📞"} <b>${escHtml(title)}</b>`,
+  ];
+  if (sub)
+    heading.push(
+      `🆔 ${escHtml(t.subscriptionId)}: <code>${escHtml(sub.id)}</code>`,
+    );
+  heading.push("┄┄┄┄┄┄┄┄┄┄┄┄┄┄");
+  const nav = id
+    ? [btn("⬅️ " + t.back, "service:" + id)]
+    : [btn("🏠 " + t.home, "home")];
+  if (action === "renew") {
+    if (!sub) return null;
+    const manage = sub.telegram_id !== uid;
+    if (sub.trial || !sub.enabled || (!manage && !on(s, "buy_enabled")))
+      return {
+        text: [
+          ...heading,
+          escHtml(sub.trial ? t.trialNoRenew : t.renewUnavailable),
+        ].join("\n"),
+        buttons: [],
+        nav,
+      };
+    const modes = [
+      ["incremental", "➕ " + t.incremental],
+      ["full", "🔄 " + t.full],
+      ["carry", "♻️ " + t.carry],
+    ];
+    return {
+      text: [
+        ...heading,
+        `💰 <b>${sub.price.toLocaleString(user.lang)} ${escHtml(t.toman)}</b>`,
+        `📶 ${sub.volume_gb || escHtml(t.unlimited)} GB · ⏳ ${sub.duration_days || escHtml(t.unlimited)} ${escHtml(t.days)}`,
+      ].join("\n"),
+      buttons: modes.map(([mode, label]) => [
+        btn(
+          label,
+          (manage ? "ar:" : "mode:") + id + ":" + mode,
+          mode === "full" ? "primary" : undefined,
+        ),
+      ]),
+      nav,
+    };
+  }
   const tickets = await rows<{ id: number; status: string }>(
     e,
     "SELECT id,status FROM tickets WHERE telegram_id=? ORDER BY id DESC LIMIT 12",
     uid,
   );
+  const contact =
+    s.dsub_support_url &&
+    externalSupport(s.dsub_support_url, await resolveBotUsername(e, s));
+  const buttons: Button[][] = [];
+  if (on(s, "support_ticket_new_enabled")) {
+    const target = id ? "ticket:0:" + id : "ticket:0";
+    buttons.push([btn("🎫 " + t.newTicket, target, "primary")]);
+  }
+  for (const ticket of tickets) {
+    const dot = statusDot(ticket.status);
+    const label = `${dot} #${ticket.id} · ${t[ticket.status] || ticket.status}`;
+    buttons.push([btn(label, "ticket:" + ticket.id)]);
+  }
+  if (contact) buttons.push([urlBtn("💬 " + t.support, contact)]);
   return {
-    text: `📞 <b>${escHtml(t.support)}</b>\n${div}\n${escHtml(s.contact_text || (isFa ? "چطور می‌توانیم کمکتان کنیم؟" : "How can we help you?"))}`,
-    buttons: [
-      ...(on(s, "support_ticket_new_enabled")
-        ? [[btn("🎫 " + t.newTicket, "ticket:0", "primary")]]
-        : []),
-      ...tickets.map((l) => [
-        btn(
-          `${statusDot(l.status)} #${l.id} · ${t[l.status] || l.status}`,
-          "ticket:" + l.id,
-        ),
-      ]),
-      ...(s.dsub_support_url
-        ? [[urlBtn("💬 " + t.support, s.dsub_support_url)]]
-        : []),
-    ],
+    text: [...heading, escHtml(s.contact_text || t.supportGreeting)].join("\n"),
+    buttons,
+    nav,
   };
 }

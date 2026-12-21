@@ -1167,6 +1167,18 @@ html[data-theme="light"] .dns-chip {
   line-height: 1.65;
   color: var(--text);
 }
+#command-copy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+#command-copy code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
 .promo-buttons {
   display: flex;
   gap: 9px;

@@ -3,11 +3,8 @@ import { getCookie, setCookie } from "hono/cookie";
 import qrcode from "qrcode-generator";
 import { settings } from "../config/settings-schema";
 import { redeemPair, startPair } from "./portal-pair";
-import { btn, send } from "../telegram/api";
+import { btn, resolveBotUsername, send } from "../telegram/api";
 import { telegramAction } from "../telegram/commands";
-import { renewalCard, supportCard } from "../telegram/cards";
-import { locale } from "../i18n";
-import { required } from "../core";
 import {
   check,
   equal,
@@ -92,8 +89,8 @@ export async function portalSession(c: C, a: Access) {
 export async function portalLoginView(c: C, alias: string, failed = false) {
   const root = path(alias); // Alias is constrained to the safe route alphabet.
   const s = await settings(c.env);
-  const services = telegramAction(s.bot_username || c.env.BOT_USERNAME, "services");
-  const recovery = services
+  const services = telegramAction(await resolveBotUsername(c.env, s), "services");
+  const recovery = services?.url
     ? `<a href="${services.url}">سرویس‌های من در ربات</a> و فرمان <bdi>/services</bdi> را بفرستید`
     : "«سرویس‌های من» در ربات یا فرمان /services";
   return c.html(
@@ -124,8 +121,8 @@ async function pairView(
   a: Access & { telegram_id: number; lang: string },
 ) {
   const s = await settings(c.env);
-  const bot = s.bot_username || c.env.BOT_USERNAME || "";
-  check(/^[A-Za-z0-9_]{5,32}$/.test(bot), "setup", 503);
+  const bot = await resolveBotUsername(c.env, s);
+  check(bot, "setup", 503);
   const pair = await startPair(c.env, a.subscription_id);
   if (!pair)
     return c.html(
@@ -191,47 +188,6 @@ function setPortalSession(c: C, alias: string, session: string) {
   });
 }
 
-async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, command: string, portalLang?: string) {
-  check(command === "/renew" || command === "/support", "invalid", 400);
-  const action = command === "/renew" ? "renew" : "support";
-  check(await portalSession(c, a), "auth", 403);
-  const e = c.env;
-  const [s, lang] = await Promise.all([settings(e), locale(e, portalLang || a.lang)]);
-  const link = telegramAction(s.bot_username || e.BOT_USERNAME, "services");
-  check(link, "setup", 503);
-  await rate(e, "portal:telegram:" + a.telegram_id, 4, 60);
-  const fa = lang.code === "fa";
-  let card;
-  if (action === "renew") {
-    const sub = await required<{ plan_id: number; trial: number }>(e,
-      `SELECT s.plan_id,(p.trial=1 OR o.kind='trial') AS trial FROM subscriptions s
-        JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id
-        WHERE s.id=? AND s.telegram_id=? AND s.status NOT IN ('deleted','processing')`,
-      a.subscription_id, a.telegram_id);
-    check(!sub.trial, "trial", 400);
-    card = await renewalCard(e, a.subscription_id, sub.plan_id, lang.code, lang.t);
-  } else {
-    card = await supportCard(e, a.telegram_id, s, lang.t, fa);
-  }
-  const delivered = await send(e, a.telegram_id, card.text, card.buttons, undefined, { parse_mode: "HTML", silent: true })
-    .then(() => true, () => false);
-  // The bot already accepted the action. Navigate directly, without another portal screen.
-  if (c.req.header("Accept")?.includes("application/json"))
-    return c.json({ delivered }, delivered ? 200 : 502);
-  if (delivered) return c.redirect(link.url, 303);
-  const msg = fa
-    ? "ارسال درخواست تأیید نشد. به پنل برگردید و دوباره امتحان کنید."
-    : "We couldn't confirm delivery. Return to the portal and try again.";
-  return c.html(`<!doctype html><html lang="${fa ? "fa" : "en"}" dir="${fa ? "rtl" : "ltr"}">
-    <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>${fa ? "ارسال درخواست تأیید نشد" : "Delivery not confirmed"}</title>
-    <style>body{font:1rem system-ui;background:#f3f6fc;color:#172338;padding:1rem}
-    main{max-width:26rem;margin:10vh auto;border-radius:1rem;padding:1.5rem;background:white}
-    a{display:block;margin:1rem 0}</style>
-    <main><p role="alert">${msg}</p>
-    <a href="${path(a.alias)}">${fa ? "بازگشت به پنل" : "Back to portal"}</a></main></html>`, 502);
-}
-
 export async function portalAccessPost(
   c: C,
   expectedOrigin: string,
@@ -260,11 +216,10 @@ export async function portalAccessPost(
     await rate(e, "portal:ip:" + (await digest(e, "ip", ip)), 25, 60);
   const a = await aliasAccess(e, alias);
   if (!a) return portalLoginView(c, alias, true);
+  // Refresh old portal tabs without triggering any action on the owner's behalf.
   if (mode === "telegram") {
-    // Accept old tabs without accepting a subscription ID from the browser.
-    const previous = body.get("action");
-    const command = body.get("command") || (previous ? "/" + previous : "");
-    return handoff(c, a, command, body.get("lang")?.slice(0, 16));
+    check(await portalSession(c, a), "auth", 403);
+    return c.redirect(path(alias), 303);
   }
   const now = Date.now();
   if (mode === "pair" || mode === "pair-poll") {
