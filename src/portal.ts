@@ -638,7 +638,7 @@ function renderPortalPage(opts: {
   const isFa = lang.code === "fa";
   const actionButton = (kind: "renew" | "support", css: string, inner: string) =>
     telegramHandoff && (kind === "renew" ? renewCommand : supportCommand)
-      ? `<button type="submit" form="telegram-handoff" name="command" value="/${kind}" class="${css}">${inner}</button>`
+      ? `<button type="submit" form="telegram-handoff" name="command" value="/${kind}" data-handoff-title="${esc(kind === "renew" ? t.renewSub : t.support)}" class="${css}">${inner}</button>`
       : `<a href="${esc(kind === "renew" ? renew : support)}" class="${css}">${inner}</a>`;
   const renewButton = (css: string, labelClass = "") => actionButton("renew", css, I.renew + `<span class="${labelClass}">${esc(t.renewSub)}</span>`);
   const supportButton = (css: string, labelClass = "") => actionButton("support", css, I.send + `<span class="${labelClass}">${esc(t.support)}</span>`);
@@ -1107,7 +1107,7 @@ function renderPortalPage(opts: {
   ${dnsCardsHtml}
   ${dnsRecords.length < dnsTotal ? `<div class="ip-status-banner alert">${I.warn}<span>${esc(t.dns)} · ${esc(t.offline)}</span></div>` : ""}
 
-  ${telegramHandoff && telegramHandoffLink ? `<form hidden id="telegram-handoff" action="${esc(telegramHandoff)}" method="post"><input type="hidden" name="mode" value="telegram"></form>
+  ${telegramHandoff && telegramHandoffLink ? `<form hidden id="telegram-handoff" action="${esc(telegramHandoff)}" method="post"><input type="hidden" name="mode" value="telegram"><input type="hidden" name="lang" value="${esc(lang.code)}"></form>
     <aside id="telegram-handoff-status" class="telegram-handoff-status" hidden>
       <p role="status" data-handoff-message></p>
       <a class="promo-btn primary" data-handoff-open href="${esc(telegramHandoffLink)}" hidden>${esc(isFa ? "باز کردن تلگرام" : "Open Telegram")}</a>

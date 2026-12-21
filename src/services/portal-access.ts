@@ -191,12 +191,12 @@ function setPortalSession(c: C, alias: string, session: string) {
   });
 }
 
-async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, command: string) {
+async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, command: string, portalLang?: string) {
   check(command === "/renew" || command === "/support", "invalid", 400);
   const action = command === "/renew" ? "renew" : "support";
   check(await portalSession(c, a), "auth", 403);
   const e = c.env;
-  const [s, lang] = await Promise.all([settings(e), locale(e, a.lang)]);
+  const [s, lang] = await Promise.all([settings(e), locale(e, portalLang || a.lang)]);
   const link = telegramAction(s.bot_username || e.BOT_USERNAME, "services");
   check(link, "setup", 503);
   await rate(e, "portal:telegram:" + a.telegram_id, 4, 60);
@@ -213,11 +213,8 @@ async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, 
   } else {
     card = await supportCard(e, a.telegram_id, s, lang.t, fa);
   }
-  const displayCommand = telegramAction(s.bot_username || e.BOT_USERNAME, action,
-    action === "renew" ? a.subscription_id : undefined)?.text || command;
-  const notice = (fa ? "فرمان از پنل اشتراک " : "Command from subscription portal ") +
-    "<code>" + escHtml(a.alias) + "</code>: <code>" + escHtml(displayCommand) + "</code>";
-  const delivered = await send(e, a.telegram_id, notice + "\n\n" + card.text, card.buttons, undefined, { parse_mode: "HTML", silent: true })
+  const context = (fa ? "کد اشتراک: " : "Subscription code: ") + "<code>" + escHtml(a.alias) + "</code>";
+  const delivered = await send(e, a.telegram_id, card.text + "\n\n" + context, card.buttons, undefined, { parse_mode: "HTML", silent: true })
     .then(() => true, () => false);
   // The bot already accepted the action. Navigate directly, without another portal screen.
   if (c.req.header("Accept")?.includes("application/json"))
@@ -268,7 +265,7 @@ export async function portalAccessPost(
     // Accept old tabs without accepting a subscription ID from the browser.
     const previous = body.get("action");
     const command = body.get("command") || (previous ? "/" + previous : "");
-    return handoff(c, a, command);
+    return handoff(c, a, command, body.get("lang")?.slice(0, 16));
   }
   const now = Date.now();
   if (mode === "pair" || mode === "pair-poll") {

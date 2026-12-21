@@ -499,7 +499,7 @@ const text: Record<string, [string, string]> = {
   copySubLink: ["کپی لینک ساب", "Copy sub link"],
   copyConfig: ["کپی کانفیگ", "Copy config"],
   qrCodeLabel: ["QR Code", "QR Code"],
-  renewSub: ["تمدید ساب", "Renew"],
+  renewSub: ["تمدید اشتراک", "Renew subscription"],
   remainingVolume: ["حجم باقی‌مانده", "Remaining volume"],
   totalVolume: ["حجم کلی", "Total limit"],
   totalUsage: ["مصرف کل", "Total usage"],

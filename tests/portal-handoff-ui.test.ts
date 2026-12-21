@@ -18,7 +18,7 @@ function setup(fetch: (...args: any[]) => Promise<unknown>, active = false) {
     addEventListener: (event: string, handler: (e: unknown) => Promise<void>) => (handlers[event] = handler),
   };
   const assign = vi.fn();
-  const button = { value: "/renew", setAttribute: vi.fn(), removeAttribute: vi.fn() };
+  const button = { value: "/renew", dataset: { handoffTitle: "تمدید اشتراک" }, setAttribute: vi.fn(), removeAttribute: vi.fn() };
   const click = () => handlers.submit({ submitter: button, preventDefault: vi.fn() });
   runInNewContext(handoffScript, {
     document: { hidden: false, documentElement: { lang: "fa" }, querySelector: (s: string) =>
@@ -34,7 +34,7 @@ it("shows a usable Telegram link and clears the busy state when Android loses th
   const ui = setup(request);
   await ui.click();
   expect(request.mock.calls).toHaveLength(1);
-  expect(ui.message.textContent).toContain("گزینه‌ها در ربات آماده‌اند");
+  expect(ui.message.textContent).toContain("تمدید اشتراک · گزینه‌ها در ربات آماده‌اند");
   expect(ui.open.hidden).toBe(false);
   expect(ui.assign).not.toHaveBeenCalled();
   expect(ui.button.removeAttribute).toHaveBeenCalledWith("aria-busy");

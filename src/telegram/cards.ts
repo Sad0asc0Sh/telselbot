@@ -32,7 +32,7 @@ export async function renewalCard(
   );
   const prefix = admin ? "ar:" : "mode:";
   return {
-    text: `🔄 <b>${escHtml(t.renew)} — ${escHtml(p.name)}</b>\n${div}\n💰 <b>${p.price.toLocaleString(lang)} ${escHtml(t.toman)}</b>\n📶 ${p.volume_gb || t.unlimited} GB · ⏳ ${p.duration_days || t.unlimited} ${escHtml(t.days)}`,
+    text: `🔄 <b>${escHtml(t.renewSub)} — ${escHtml(p.name)}</b>\n${div}\n💰 <b>${p.price.toLocaleString(lang)} ${escHtml(t.toman)}</b>\n📶 ${p.volume_gb || t.unlimited} GB · ⏳ ${p.duration_days || t.unlimited} ${escHtml(t.days)}`,
     buttons: [
       [btn("➕ " + t.incremental, prefix + id + ":incremental")],
       [btn("🔄 " + t.full, prefix + id + ":full", "primary")],

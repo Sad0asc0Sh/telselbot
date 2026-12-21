@@ -275,7 +275,9 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const renewal = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && JSON.stringify(x.body).includes("mode:" + o.id + ":full"));
   expect(renewal?.body.chat_id).toBe(1);
   expect(renewal?.body.disable_notification).toBe(true);
-  expect(renewal?.body.text).toContain("<code>/renew " + o.id + "</code>");
+  expect(renewal?.body.text).toMatch(/^🔄 <b>تمدید اشتراک — /);
+  expect(renewal?.body.text).not.toContain("/renew");
+  expect(renewal?.body.text).toContain("کد اشتراک: <code>" + alias.slice(3) + "</code>");
   expect((await handoff("/renew other-subscription", true)).status).toBe(400);
   expect((await rows(e, "SELECT id FROM orders"))).toHaveLength(orderCount);
   const supportRelay = await handoff("/support", true);
@@ -284,7 +286,8 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const support = mock.calls.findLast((x) => x.path.endsWith("/sendMessage"));
   expect(support?.body.chat_id).toBe(1);
   expect(support?.body.disable_notification).toBe(true);
-  expect(support?.body.text).toContain("<code>/support</code>");
+  expect(support?.body.text).toMatch(/^📞 <b>پشتیبانی<\/b>/);
+  expect(support?.body.text).not.toContain("/support");
   const inline = await handoff("/renew", true, e.PORTAL_EDGE_ORIGIN, true);
   expect(inline.status).toBe(200);
   expect(inline.headers.has("Location")).toBe(false);

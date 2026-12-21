@@ -14,11 +14,13 @@ if (handoffForm && handoffStatus) {
     event.preventDefault();
     if (handoffPending) return;
 
+    const handoffTitle = button.dataset.handoffTitle || (button.value === "/renew"
+      ? (fa ? "تمدید اشتراک" : "Renew subscription") : (fa ? "پشتیبانی" : "Support"));
     handoffPending = true;
     button.setAttribute("aria-busy", "true");
     open.hidden = true;
     handoffStatus.hidden = false;
-    msg.textContent = fa ? "در حال ارسال درخواست…" : "Sending your request…";
+    msg.textContent = handoffTitle + (fa ? " · در حال ارسال درخواست…" : " · Sending request…");
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), 18000);
     try {
@@ -26,13 +28,13 @@ if (handoffForm && handoffStatus) {
         method: "POST",
         credentials: "same-origin",
         headers: { Accept: "application/json" },
-        body: new URLSearchParams({ mode: "telegram", command: button.value }),
+        body: new URLSearchParams({ mode: "telegram", command: button.value, lang: document.documentElement.lang || "" }),
         signal: abort.signal,
         redirect: "error",
       });
       if (!response.ok || (await response.json()).delivered !== true)
         throw new Error("Telegram delivery was not confirmed");
-      msg.textContent = fa ? "گزینه‌ها در ربات آماده‌اند." : "The options are ready in the bot.";
+      msg.textContent = handoffTitle + (fa ? " · گزینه‌ها در ربات آماده‌اند." : " · Options are ready in the bot.");
       handoffStatus.hidden = false;
       open.hidden = false;
       // Do not rely on navigation after Android drops the original user gesture.
