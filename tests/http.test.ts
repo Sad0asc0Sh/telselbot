@@ -268,19 +268,34 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect((await handoff("/renew", true, "https://untrusted.example")).status).toBe(403);
   const orderCount = (await rows(e, "SELECT id FROM orders")).length;
   const relay = await handoff("/renew", true);
-  expect(relay.status).toBe(200);
-  const relayPage = await relay.text();
-  expect(relayPage).toContain('href="https://t.me/samplebot"');
-  expect(relayPage).not.toContain("?text=");
+  expect(relay.status).toBe(303);
+  expect(relay.headers.get("Location")).toBe("https://t.me/samplebot");
+  expect(await relay.text()).not.toContain("Continue in Telegram");
   const renewal = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && JSON.stringify(x.body).includes("mode:" + o.id + ":full"));
   expect(renewal?.body.chat_id).toBe(1);
   expect(renewal?.body.text).toContain("<code>/renew " + o.id + "</code>");
   expect((await handoff("/renew other-subscription", true)).status).toBe(400);
   expect((await rows(e, "SELECT id FROM orders"))).toHaveLength(orderCount);
-  expect((await handoff("/support", true)).status).toBe(200);
+  const supportRelay = await handoff("/support", true);
+  expect(supportRelay.status).toBe(303);
+  expect(supportRelay.headers.get("Location")).toBe("https://t.me/samplebot");
   const support = mock.calls.findLast((x) => x.path.endsWith("/sendMessage"));
   expect(support?.body.chat_id).toBe(1);
   expect(support?.body.text).toContain("<code>/support</code>");
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) =>
+    new URL(url).hostname === "api.telegram.org"
+      ? Response.json({ ok: false }, { status: 502 })
+      : mock.api(url, options),
+  );
+  try {
+    const undelivered = await handoff("/support", true);
+    expect(undelivered.status).toBe(502);
+    expect(undelivered.headers.has("Location")).toBe(false);
+    expect(await undelivered.text()).toContain("ارسال درخواست تأیید نشد");
+  } finally {
+    vi.stubGlobal("fetch", mock.api);
+  }
+
 
   expect((await req(path + "?view=page", { headers: edge })).headers.get("Location")).toBe(alias);
   const raw = await req(path + "?raw=1", { headers: edge });

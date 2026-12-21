@@ -219,16 +219,19 @@ async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, 
     "<code>" + escHtml(a.alias) + "</code>: <code>" + escHtml(displayCommand) + "</code>";
   const delivered = await send(e, a.telegram_id, notice + "\n\n" + card.text, card.buttons, undefined, { parse_mode: "HTML" })
     .then(() => true, () => false);
-  const msg = delivered ? (fa ? "ربات گزینه‌های این فرمان را در گفت‌وگو فرستاد." : "The bot sent the options for this command in your chat.")
-    : (fa ? "ارسال خودکار تأیید نشد. تلگرام را باز کنید و فرمان زیر را بفرستید."
-      : "Delivery was not confirmed. Open Telegram and send the command below.");
+  // The bot already accepted the action. Navigate directly, without another portal screen.
+  if (delivered) return c.redirect(link.url, 303);
+  const msg = fa
+    ? "ارسال درخواست تأیید نشد. به پنل برگردید و دوباره امتحان کنید."
+    : "We couldn't confirm delivery. Return to the portal and try again.";
   return c.html(`<!doctype html><html lang="${fa ? "fa" : "en"}" dir="${fa ? "rtl" : "ltr"}">
     <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>${fa ? "ادامه در تلگرام" : "Continue in Telegram"}</title>
-    <style>body{font:1rem system-ui;max-width:28rem;margin:12vh auto;padding:1rem}a{display:block;margin:1rem 0}</style>
-    <main><p>${msg}</p><p><bdi>${escHtml(displayCommand)}</bdi></p>
-    <a href="${link.url}">${fa ? "باز کردن تلگرام" : "Open Telegram"}</a>
-    <a href="${path(a.alias)}">${fa ? "بازگشت به پنل" : "Back to portal"}</a></main></html>`, delivered ? 200 : 502);
+    <title>${fa ? "ارسال درخواست تأیید نشد" : "Delivery not confirmed"}</title>
+    <style>body{font:1rem system-ui;background:#f3f6fc;color:#172338;padding:1rem}
+    main{max-width:26rem;margin:10vh auto;border-radius:1rem;padding:1.5rem;background:white}
+    a{display:block;margin:1rem 0}</style>
+    <main><p role="alert">${msg}</p>
+    <a href="${path(a.alias)}">${fa ? "بازگشت به پنل" : "Back to portal"}</a></main></html>`, 502);
 }
 
 export async function portalAccessPost(

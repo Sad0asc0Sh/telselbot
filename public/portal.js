@@ -1,13 +1,22 @@
 const handoffForm = document.querySelector("#telegram-handoff");
 if (handoffForm) {
   let handoffPending = false;
+  let handoffOpeningLabel;
+  let originalHandoffLabel = "";
   handoffForm.addEventListener("submit", (event) => {
     if (handoffPending) { event.preventDefault(); return; }
     handoffPending = true;
     event.submitter?.setAttribute("aria-busy", "true");
+    handoffOpeningLabel = event.submitter?.querySelector("span");
+    if (handoffOpeningLabel) {
+      originalHandoffLabel = handoffOpeningLabel.textContent;
+      handoffOpeningLabel.textContent = document.documentElement.lang === "fa"
+        ? "در حال باز کردن تلگرام…" : "Opening Telegram…";
+    }
   });
   addEventListener("pageshow", () => {
     handoffPending = false;
+    if (handoffOpeningLabel) handoffOpeningLabel.textContent = originalHandoffLabel;
     document.querySelectorAll('[form="telegram-handoff"][aria-busy]').forEach(
       (button) => button.removeAttribute("aria-busy"),
     );
