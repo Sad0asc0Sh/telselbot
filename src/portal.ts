@@ -1141,7 +1141,7 @@ ${
 
 <footer class="sub-footer">
   <div class="footer-brand">
-    <span class="clivpn-logo-badge"><img src="/clivpn-logo.jpg" alt="Clivpn" class="clivpn-logo"></span>
+    <span class="clivpn-logo-badge"><img src="/clidns-logo.jpg" alt="Clidns" class="clivpn-logo"></span>
     <span>${esc(s.dsub_footer_text || s.dsub_brand || s.store_name)}</span>
   </div>
   <div class="footer-links">

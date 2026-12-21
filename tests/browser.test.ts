@@ -52,7 +52,7 @@ it.skipIf(!existsSync(browserPath))(
             "latin.woff2",
             "mark.svg",
             "clivpn-mark.svg",
-            "clivpn-logo.jpg",
+            "clidns-logo.jpg",
           ].includes(file)
         )
           return route.fulfill({
