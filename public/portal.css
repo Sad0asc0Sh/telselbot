@@ -2523,3 +2523,5 @@ output {
     animation: none !important;
   }
 }
+
+button.footer-action { font: inherit; cursor: pointer; border: 0; background: transparent; }

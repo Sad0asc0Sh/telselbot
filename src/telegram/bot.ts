@@ -1,3 +1,4 @@
+import { renewalCard, statusDot, supportCard } from "./cards";
 import { commandAction } from "./commands";
 import {
   audit,
@@ -112,13 +113,6 @@ const FLAGS: Record<string, string> = {
   pl: "🇵🇱",
   uk: "🇺🇦",
 };
-const statusDot = (s: string) =>
-  ["active", "fulfilled", "healthy", "open", "approved"].includes(s)
-    ? "🟢"
-    : ["pending", "pending_ip", "review", "processing", "throttled", "onHold"].includes(s)
-      ? "🟡"
-      : "🔴";
-
 export async function processUpdate(e: Env, update: Update) {
   const cb = update.callback_query,
     m = cb?.message || update.message,
@@ -787,23 +781,8 @@ async function handle(
       });
     }
     if (action === "renew") {
-      const p = await required<Plan>(
-        e,
-        "SELECT name,price,volume_gb,duration_days FROM plans WHERE id=?",
-        sub.plan_id,
-      );
-      const modes: [string, string][] = [
-        ["incremental", "➕ " + t.incremental],
-        ["full", "🔄 " + t.full],
-        ["carry", "♻️ " + t.carry],
-      ];
-      return say(
-        `🔄 <b>${escHtml(t.renew)} — ${escHtml(p.name)}</b>\n${DIV}\n💰 <b>${p.price.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>\n📶 ${p.volume_gb || t.unlimited} GB · ⏳ ${p.duration_days || t.unlimited} ${escHtml(t.days)}`,
-        modes.map(([x, lbl]) => [
-          btn(lbl, (manage ? "ar:" : "mode:") + a + ":" + x, x === "full" ? "primary" : undefined),
-        ]),
-        { nav: backTo("service:" + a) },
-      );
+      const card = await renewalCard(e, a, sub.plan_id, u.lang, t, manage);
+      return say(card.text, card.buttons, { nav: backTo("service:" + a) });
     }
     const ls = await links(e, a);
     const values = await Promise.all(
@@ -916,25 +895,8 @@ async function handle(
   }
 
   if (action === "support") {
-    const list = await rows<{ id: number; status: string }>(
-      e,
-      "SELECT id,status FROM tickets WHERE telegram_id=? ORDER BY id DESC LIMIT 12",
-      uid,
-    );
-    return say(
-      `📞 <b>${escHtml(t.support)}</b>\n${DIV}\n${escHtml(s.contact_text || (isFa ? "چطور می‌توانیم کمکتان کنیم؟" : "How can we help you?"))}`,
-      [
-        ...(on(s, "support_ticket_new_enabled")
-          ? [[btn("🎫 " + t.newTicket, "ticket:0", "primary")]]
-          : []),
-        ...list.map((l) => [
-          btn(`${statusDot(l.status)} #${l.id} · ${t[l.status] || l.status}`, "ticket:" + l.id),
-        ]),
-        ...(s.dsub_support_url
-          ? [[urlBtn("💬 " + t.support, s.dsub_support_url)]]
-          : []),
-      ],
-    );
+    const card = await supportCard(e, uid, s, t, isFa);
+    return say(card.text, card.buttons);
   }
 
   if (action === "tclose" || action === "treopen") {

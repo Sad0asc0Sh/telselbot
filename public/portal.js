@@ -126,10 +126,10 @@ async function copyText(text, btn) {
       ta.style.opacity = "0";
       document.body.appendChild(ta);
       ta.select();
-      document.execCommand("copy");
+      const copied = document.execCommand("copy");
       ta.remove();
+      if (!copied) return false;
     }
-    if (navigator.vibrate) navigator.vibrate(20);
     if (btn) {
       const prev = btn.innerHTML;
       btn.classList.add("copied");

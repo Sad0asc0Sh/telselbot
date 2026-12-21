@@ -34,7 +34,7 @@ export function commandMenu(language: "fa" | "en", staff = false) {
   return commands;
 }
 
-export function telegramDraft(
+export function telegramAction(
   bot: string | undefined,
   command: CustomerCommand,
   id?: string,
@@ -44,7 +44,7 @@ export function telegramDraft(
   const text = "/" + command + (id ? " " + id : "");
   return {
     text,
-    url: "https://t.me/" + bot + "?text=" + encodeURIComponent(text),
+    url: "https://t.me/" + bot,
   };
 }
 

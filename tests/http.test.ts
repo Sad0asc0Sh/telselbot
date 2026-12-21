@@ -256,6 +256,26 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const page = await req(alias, { headers: { ...edge, cookie } });
   const portalHtml = await page.text();
   expect(portalHtml).toContain("vless://test");
+  expect(portalHtml).toContain('id="telegram-handoff"');
+  expect(portalHtml).not.toContain("t.me/samplebot?text=");
+  const handoff = (action: string, authorized: boolean, origin = e.PORTAL_EDGE_ORIGIN) => req(alias + "/access", {
+    method: "POST", headers: { ...edge, Origin: origin!, ...(authorized ? { Cookie: cookie } : {}) },
+    body: new URLSearchParams({ mode: "telegram", action }),
+  });
+  expect((await handoff("renew", false)).status).toBe(403);
+  expect((await handoff("renew", true, "https://untrusted.example")).status).toBe(403);
+  const orderCount = (await rows(e, "SELECT id FROM orders")).length;
+  const relay = await handoff("renew", true);
+  expect(relay.status).toBe(200);
+  const relayPage = await relay.text();
+  expect(relayPage).toContain('href="https://t.me/samplebot"');
+  expect(relayPage).not.toContain("?text=");
+  const renewal = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && JSON.stringify(x.body).includes("mode:" + o.id + ":full"));
+  expect(renewal?.body.chat_id).toBe(1);
+  expect((await rows(e, "SELECT id FROM orders"))).toHaveLength(orderCount);
+  expect((await handoff("support", true)).status).toBe(200);
+  expect(mock.calls.findLast((x) => x.path.endsWith("/sendMessage"))?.body.chat_id).toBe(1);
+
   expect((await req(path + "?view=page", { headers: edge })).headers.get("Location")).toBe(alias);
   const raw = await req(path + "?raw=1", { headers: edge });
   expect(atob(await raw.text())).toContain("vless://");
@@ -278,19 +298,21 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect((await post({ mode: "pair-poll", ...second })).status).toBe(410);
 });
 
-it("uses distinct Telegram command drafts for renew, support and My Services", async () => {
+it("offers manual commands with plain Telegram links on browsers without a portal session", async () => {
   const { e, req, path, o } = await fixture();
   const page = await (await req(path + "?view=page")).text();
-  expect(page).toContain("https://t.me/samplebot?text=" + encodeURIComponent("/renew " + o.id));
+  expect(page).toContain('href="https://t.me/samplebot"');
+  expect(page).not.toContain("t.me/samplebot?text=");
   expect(page).toContain('data-copy-val="/renew ' + o.id + '"');
-  expect(page).toContain("https://t.me/samplebot?text=%2Fsupport");
+  expect(page).toContain('data-copy-val="/support"');
   expect(page).not.toContain("?start=renew_");
   expect(page).not.toContain("?start=support");
   await run(e, "INSERT OR REPLACE INTO settings(key,value) VALUES('bot_username','customerbot')");
   await e.CACHE.delete("settings");
   e.BOT_USERNAME = "";
   const signIn = await (await req("/s/probeAbc123")).text();
-  expect(signIn).toContain("https://t.me/customerbot?text=%2Fservices");
+  expect(signIn).toContain('href="https://t.me/customerbot"');
+  expect(signIn).toContain("<bdi>/services</bdi>");
   await saveSettings(e, { dsub_support_url: "https://support.example/help" });
   const updated = await (await req(path + "?view=page")).text();
   expect(updated).toContain("https://support.example/help");
