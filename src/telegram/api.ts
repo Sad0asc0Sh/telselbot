@@ -1,4 +1,4 @@
-import { base, cache, check, field, getKV, one, putKV, rows, run, type Env } from "../core";
+import { base, cache, check, field, getKV, one, Problem, putKV, rows, run, type Env } from "../core";
 import { on, settings, type Settings } from "../config/settings-schema";
 import { dict } from "../i18n";
 import { botUsername, commandMenu } from "./commands";
@@ -41,6 +41,12 @@ export const escHtml = (value: unknown) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
+class TelegramError extends Problem {
+  constructor(public description = "") {
+    super("upstream", 502);
+  }
+}
+
 export async function telegram<T = unknown>(
   e: Env,
   method: string,
@@ -57,7 +63,7 @@ export async function telegram<T = unknown>(
     },
   );
   const out = await r.json<{ ok: boolean; result: T; description?: string }>();
-  check(out.ok, "upstream", 502);
+  if (!out.ok) throw new TelegramError(out.description || "");
   return out.result;
 }
 
@@ -81,14 +87,27 @@ export interface SendOptions {
   silent?: boolean;
   edit?: number;
   replyKeyboard?: "menu" | "step";
+  threadId?: number;
+}
+function stripStylesOnly(buttons: Button[][]): Button[][] {
+  return buttons
+    .map((row) => row.map(({ style: _s, ...rest }) => rest))
+    .filter((row) => row.length > 0);
 }
 function stripButtonExtras(buttons: Button[][]): Button[][] {
-  return buttons.map((row) =>
-    row
-      .filter((b) => !b.copy_text)
-      .map(({ style: _s, ...rest }) => rest),
-  );
+  return buttons
+    .map((row) =>
+      row
+        .filter((b) => !b.copy_text)
+        .map(({ style: _s, ...rest }) => rest),
+    )
+    .filter((row) => row.length > 0);
 }
+const isNotModified = (err: unknown) =>
+  err instanceof TelegramError && /message is not modified/i.test(err.description);
+const isParseError = (err: unknown) =>
+  err instanceof TelegramError && /can't parse entities/i.test(err.description);
+
 export async function send(
   e: Env,
   id: number | string,
@@ -106,6 +125,7 @@ export async function send(
     photo
       ? {
           chat_id: id,
+          ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
           caption: text.slice(0, 1024),
           photo,
           ...(pm ? { parse_mode: pm } : {}),
@@ -115,6 +135,7 @@ export async function send(
         }
       : {
           chat_id: id,
+          ...(opts.threadId && !isEdit ? { message_thread_id: opts.threadId } : {}),
           ...(isEdit ? { message_id: opts.edit } : {}),
           text: text.slice(0, 4096),
           ...(pm ? { parse_mode: pm } : {}),
@@ -126,7 +147,9 @@ export async function send(
           reply_markup: opts.replyKeyboard
             ? {
                 keyboard: kb.map((row) =>
-                  row.map(({ text, style }) => ({ text, style })),
+                  row.map(({ text, style }) =>
+                    style ? { text, style } : { text },
+                  ),
                 ),
                 resize_keyboard: true,
                 one_time_keyboard: opts.replyKeyboard === "step",
@@ -136,27 +159,54 @@ export async function send(
   if (opts.edit && !photo && !opts.replyKeyboard) {
     try {
       return await telegram(e, "editMessageText", payload(buttons, mode, true));
-    } catch {
+    } catch (err) {
+      if (isNotModified(err)) return undefined;
       try {
         return await telegram(
           e,
           "editMessageText",
-          payload(stripButtonExtras(buttons), undefined, true),
+          payload(
+            stripStylesOnly(buttons),
+            isParseError(err) ? undefined : mode,
+            true,
+          ),
         );
-      } catch {
-        // Fall through to sendMessage when the message cannot be edited.
+      } catch (err2) {
+        if (isNotModified(err2)) return undefined;
+        try {
+          return await telegram(
+            e,
+            "editMessageText",
+            payload(stripButtonExtras(buttons), undefined, true),
+          );
+        } catch (err3) {
+          if (isNotModified(err3)) return undefined;
+          // Fall through to sendMessage when the message cannot be edited.
+        }
       }
     }
   }
   const method = photo ? "sendPhoto" : "sendMessage";
   try {
     return await telegram(e, method, payload(buttons, mode, false));
-  } catch {
-    return telegram(
-      e,
-      method,
-      payload(stripButtonExtras(buttons), undefined, false),
-    );
+  } catch (err) {
+    try {
+      return await telegram(
+        e,
+        method,
+        payload(
+          stripStylesOnly(buttons),
+          isParseError(err) ? undefined : mode,
+          false,
+        ),
+      );
+    } catch {
+      return telegram(
+        e,
+        method,
+        payload(stripButtonExtras(buttons), undefined, false),
+      );
+    }
   }
 }
 
@@ -233,14 +283,19 @@ export async function setMenuButton(
 export async function syncCommandMenus(e: Env, force = false) {
   if (!e.BOT_TOKEN) return;
   const userFa = commandMenu("fa"), userEn = commandMenu("en"), adminCmds = commandMenu("fa", true);
-  const owner = /^\d+$/.test(e.OWNER_ID || "") ? Number(e.OWNER_ID) : null;
+  const dbAdmins = await rows<{ telegram_id: number }>(e, "SELECT telegram_id FROM admins");
+  const adminIds = new Set(dbAdmins.map((x) => x.telegram_id));
+  if (/^\d+$/.test(e.OWNER_ID || "")) adminIds.add(Number(e.OWNER_ID));
+  const sortedAdmins = [...adminIds].sort((a, b) => a - b);
   const key = "telegram-command-menu";
-  const signature = JSON.stringify([owner, userFa, userEn, adminCmds]);
+  const signature = JSON.stringify([sortedAdmins, userFa, userEn, adminCmds]);
   if (!force && (await one<{ value: string }>(e, "SELECT value FROM jobs WHERE key=?", key))?.value === signature) return;
-  await Promise.all([
+  await Promise.allSettled([
     telegram(e, "setMyCommands", { commands: userFa }),
     telegram(e, "setMyCommands", { commands: userEn, language_code: "en" }),
-    ...(owner ? [telegram(e, "setMyCommands", { commands: adminCmds, scope: { type: "chat", chat_id: owner } })] : []),
+    ...sortedAdmins.map((chat_id) =>
+      telegram(e, "setMyCommands", { commands: adminCmds, scope: { type: "chat", chat_id } }),
+    ),
   ]);
   await run(e, "INSERT OR REPLACE INTO jobs(key,value) VALUES(?,?)", key, signature);
 }

@@ -24,12 +24,13 @@ import { isAdmin } from "../auth";
 import {
   fields,
   schema,
+  SELECT_CHOICES,
   settings,
   on,
   type Settings,
 } from "../config/settings-schema";
 import { dict, locale } from "../i18n";
-import { getOrder, type Order } from "../financial";
+import { cancelPendingCard, getOrder, type Order } from "../financial";
 import {
   checkout,
   paymentMethods,
@@ -37,21 +38,33 @@ import {
   summary,
   type Intent,
 } from "../payments";
-import { links, notifyOrder, service } from "../payments/fulfill";
-import { adminWrite } from "../services/admin";
-import { restoreTelegram, sendBackup } from "../services/backup";
+import { links, notifyOrder, service, type Snapshot } from "../payments/fulfill";
+import { adminWrite, removeService } from "../services/admin";
+import {
+  backupAll,
+  inspectTelegramRestore,
+  lastBackupStatus,
+  restoreTelegram,
+  sendBackup,
+} from "../services/backup";
+import { activate } from "../services/dns";
 import { ticket, messages, setTicketStatus } from "../services/tickets";
-import { subscriptionSummary } from "../services/subscriptions";
-import { options } from "../providers";
-import { sharedUsage, usage } from "../portal";
+import {
+  revokeServiceAccess,
+  subscriptionSummary,
+  toggleServiceEnabled,
+} from "../services/subscriptions";
+import { options, provider } from "../providers";
+import { fetchSubscriptionConfigs, sharedUsage, usage } from "../portal";
 import { metered } from "../services/quota";
 import { portalPasswordEnabled, shortPortal } from "../services/portal-access";
 import { approvePair, cancelPair, inspectPair } from "../services/portal-pair";
 import { GiB } from "../providers/threexui";
-import { GB } from "../providers/dn3ui";
+import { GB, ipAddress } from "../providers/dn3ui";
 import {
   formatCardNumber,
   progressBar,
+  tehranDayStart,
   toJalali,
 } from "../utils/jalali";
 import {
@@ -84,18 +97,26 @@ interface Message {
   text?: string;
   photo?: { file_id: string }[];
   caption?: string;
-  document?: { file_id: string; mime_type?: string };
+  document?: { file_id: string; mime_type?: string; file_name?: string };
 }
 export interface Update {
   update_id: number;
   message?: Message;
   callback_query?: { from: Person; id: string; data: string; message: Message };
 }
-type State = { action: string; intent?: Intent; value?: string; subscription?: string };
+type State = {
+  action: string;
+  intent?: Intent;
+  value?: string;
+  subscription?: string;
+  extra?: string;
+};
 type Item = { id: number; name: string };
 const digits = (s: string) =>
   s.replace(/[۰-۹٠-٩]/g, (c) => String(c.charCodeAt(0) & 15));
+const cleanNum = (s: string) => digits(s).replace(/[,٬_\s]/g, "");
 const DIV = "┄┄┄┄┄┄┄┄┄┄┄┄┄┄";
+const TOPUP_PRESETS = [50_000, 100_000, 200_000, 500_000];
 const FLAGS: Record<string, string> = {
   fa: "🇮🇷",
   en: "🇬🇧",
@@ -114,6 +135,38 @@ const FLAGS: Record<string, string> = {
   pl: "🇵🇱",
   uk: "🇺🇦",
 };
+
+function formatBytesSmart(bytes: number, unit: number, isFa: boolean) {
+  if (!bytes || bytes <= 0) return isFa ? "0 مگابایت" : "0 MB";
+  const gb = bytes / unit;
+  if (gb >= 1) return `${gb.toFixed(2)} ${isFa ? "گیگ" : "GB"}`;
+  const mbUnit = unit === GiB ? 1024 ** 2 : 1000 ** 2;
+  return `${(bytes / mbUnit).toFixed(1)} ${isFa ? "مگ" : "MB"}`;
+}
+
+function formatPlanKinds(kindsJson: string | null | undefined) {
+  let kinds: string[] = [];
+  try {
+    const parsed = JSON.parse(kindsJson || "[]");
+    if (Array.isArray(parsed)) kinds = parsed;
+  } catch {
+    /* ignore */
+  }
+  const hasVpn = kinds.includes("3x-ui");
+  const hasDns = kinds.includes("dn3-ui");
+  if (hasVpn && hasDns) return "VPN + Smart DNS";
+  if (hasDns) return "Smart DNS";
+  return "VPN";
+}
+
+function formatVolume(gb: number, t: Settings) {
+  return gb ? `${gb} GB` : t.unlimited;
+}
+
+function formatDuration(days: number, t: Settings) {
+  return days ? `${days} ${t.days}` : t.unlimited;
+}
+
 export async function processUpdate(e: Env, update: Update) {
   const cb = update.callback_query,
     m = cb?.message || update.message,
@@ -153,9 +206,10 @@ export async function processUpdate(e: Env, update: Update) {
     const l = await locale(e, u.lang);
     t = l.t;
     const text = m.text?.trim() || "";
-    const command = !cb && text.startsWith("/")
-      ? commandAction(text, botUsername(e, s))
-      : undefined;
+    const command =
+      !cb && text.startsWith("/")
+        ? commandAction(text, botUsername(e, s))
+        : undefined;
     if (command === "ignoreCommand") return;
     if (!admin && !(await joined(e, s, who.id))) {
       const ch = s.force_join_channel;
@@ -205,7 +259,17 @@ async function handle(
   const key = "telegram:" + update.update_id;
   const isFa = u.lang === "fa";
   const fmtDate = (ms: number, withTime = false) =>
-    isFa ? toJalali(ms, withTime) : new Date(ms).toLocaleDateString(u.lang);
+    isFa
+      ? toJalali(ms, withTime)
+      : withTime
+        ? new Date(ms).toLocaleString(u.lang, {
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : new Date(ms).toLocaleDateString(u.lang);
   const tapped =
     text && !text.startsWith("/")
       ? await keyboardAction(e, uid, text)
@@ -220,13 +284,24 @@ async function handle(
   if (action !== "language" || !a) await syncMenu(t);
   // Leaving a prompt must never turn a button label or the next message
   // into a receipt, a ticket, or an administrator's broadcast.
-  if (data && !["pay", "discount", "noop"].includes(action))
+  if (
+    data &&
+    ![
+      "pay",
+      "discount",
+      "remdisc",
+      "payback",
+      "bcastok",
+      "restoreok",
+      "noop",
+    ].includes(action)
+  )
     await run(e, "DELETE FROM events WHERE key=?", fsm);
   const showMainKeyboard = (message: string, onlyIfChanged = false) =>
     showKeyboard(e, uid, message, mainButtons(s, t, admin).keyboard, {
       onlyIfChanged,
     });
-  if (action === "home" && !tapped)
+  if (action === "home" && !tapped && on(s, "main_menu_inline_enabled"))
     await showMainKeyboard(escHtml(t.keyboardHint), !!cb).catch(() => undefined);
   const home = [btn("🏠 " + t.home, "home")];
   const backTo = (target: string, label = t.back) => [
@@ -244,29 +319,24 @@ async function handle(
     } = {},
   ) => {
     const nav = opts.nav || home;
-    const rows = [...buttons, nav];
-    if (tapped && !opts.inline && canNavigate(rows)) {
-      if (nav !== home) rows[rows.length - 1] = [...nav, ...home];
-      return showKeyboard(e, uid, message, rows, { step: true });
+    const rowsKb = [...buttons, nav];
+    if (tapped && !opts.inline && canNavigate(rowsKb)) {
+      if (nav !== home) rowsKb[rowsKb.length - 1] = [...nav, ...home];
+      return showKeyboard(e, uid, message, rowsKb, { step: true });
     }
-    return send(
-      e,
-      uid,
-      message,
-      rows,
-      undefined,
-      {
-        parse_mode: "HTML",
-        protect_content: opts.protect_content,
-        silent: opts.silent,
-        edit: opts.fresh ? undefined : editId,
-      },
-    );
+    return send(e, uid, message, rowsKb, undefined, {
+      parse_mode: "HTML",
+      protect_content: opts.protect_content,
+      silent: opts.silent,
+      edit: opts.fresh ? undefined : editId,
+    });
   };
   const unavailable = () =>
-    say(escHtml(t.subscriptionUnavailable), [[btn("📦 " + t.services, "services")]], {
-      silent: true,
-    });
+    say(
+      escHtml(t.subscriptionUnavailable),
+      [[btn("📦 " + t.services, "services")]],
+      { silent: true },
+    );
   const state = async (
     st: State,
     prompt: string,
@@ -286,12 +356,41 @@ async function handle(
     ]);
     return say(prompt, buttons, { ...opts, inline: true });
   };
+  const readState = async () => {
+    const row = await one<{ count: number; payload: string }>(
+      e,
+      "SELECT count,payload FROM events WHERE key=? AND expires_at>?",
+      fsm,
+      Date.now(),
+    );
+    if (!row) return null;
+    const st =
+      (await getKV<State>(e, fsm + ":telegram:" + row.count)) ??
+      (JSON.parse(row.payload) as State);
+    return { st, count: row.count };
+  };
+  const consumeState = async (count: number) => {
+    check(
+      await run(
+        e,
+        "DELETE FROM events WHERE key=? AND count=?",
+        fsm,
+        count,
+      ),
+      "timeout",
+    );
+  };
   const web = (url: string, label: string): Button => ({
     text: label,
     web_app: { url: base(e) + url },
   });
   const adminWeb = [web("/admin", "🌐 " + t.admin)];
-  const perform = async (k: string, d: Record<string, unknown>) => {
+  const perform = async (
+    k: string,
+    d: Record<string, unknown>,
+    backTarget = "admin",
+    backLabel = t.admin,
+  ) => {
     check(admin, "auth");
     const result = await adminWrite(e, k, d);
     await audit(e, String(uid), k);
@@ -299,7 +398,10 @@ async function handle(
       result && typeof result === "object" && "status" in result
         ? t[String(result.status)] || t.saved
         : t.saved;
-    return say(`✅ <b>${escHtml(label)}</b>`, [adminWeb, backTo("admin", t.admin)]);
+    return say(`✅ <b>${escHtml(label)}</b>`, [
+      adminWeb,
+      backTo(backTarget, backLabel),
+    ]);
   };
   const methodLabel = (mt: string) =>
     mt === "wallet"
@@ -307,8 +409,22 @@ async function handle(
       : mt === "card"
         ? "💳 " + t.card
         : "🌐 " + t.gateway;
+  const orderKindLabel = (kind: string) =>
+    kind === "topup"
+      ? t.topup
+      : kind === "renew"
+        ? t.renew
+        : kind === "trial"
+          ? t.trial
+          : t.buy;
+
   const renderCardPayment = async (o: Order) => {
-    const result = await summary(e, o, s);
+    const [result, planRow] = await Promise.all([
+      summary(e, o, s),
+      o.plan_id
+        ? one<{ name: string }>(e, "SELECT name FROM plans WHERE id=?", o.plan_id)
+        : Promise.resolve(null),
+    ]);
     const rawNum =
       ("card_raw" in result && result.card_raw) ||
       s.card_number.replace(/\D/g, "");
@@ -322,43 +438,64 @@ async function handle(
     const toman = o.amount.toLocaleString(u.lang);
     const rial = (o.amount * 10).toLocaleString(u.lang);
     const pretty = s.c2c_message_style !== "classic";
+    const timeoutMin = Number(s.discount_order_expiry_minutes) || 60;
+    const copyEnabled = on(s, "c2c_copy_buttons");
+    const intro = [
+      `🆔 ${escHtml(t.order)}: <code>${escHtml(o.id)}</code>`,
+      `📌 ${escHtml(orderKindLabel(o.kind))}${planRow ? " · " + escHtml(planRow.name) : ""}`,
+      ...(o.discount
+        ? [`🎟 ${escHtml(t.discount)}: <code>${escHtml(o.discount)}</code>`]
+        : []),
+    ];
     const lines = pretty
       ? [
           `💳 <b>${isFa ? "اطلاعات واریز" : "Bank transfer details"}</b>`,
           DIV,
+          ...intro,
+          DIV,
           ...(on(s, "c2c_show_bank") && bank
-            ? [`🏦 ${escHtml(t.card_bank_name || (isFa ? "بانک" : "Bank"))}: <b>${escHtml(bank)}</b>`]
+            ? [
+                `🏦 ${escHtml(t["setting.card_bank_name"] || (isFa ? "بانک" : "Bank"))}: <b>${escHtml(bank)}</b>`,
+              ]
             : []),
           ...(holder
             ? [`👤 ${isFa ? "به نام" : "Holder"}: <b>${escHtml(holder)}</b>`]
             : []),
           ...(prettyNum
-            ? [`💳 ${isFa ? "شماره کارت" : "Card"}:`, `<code>${escHtml(prettyNum)}</code>`]
+            ? [
+                `💳 ${isFa ? "شماره کارت" : "Card"}:`,
+                `<code>${escHtml(copyEnabled ? prettyNum : rawNum || prettyNum)}</code>`,
+              ]
             : []),
           DIV,
           `💰 <b>${escHtml(t.finalPayable)}</b>`,
-          `▫️ ${escHtml(t.toman)}: <code>${toman}</code>`,
-          `▫️ ${escHtml(t.rial)}: <code>${rial}</code>`,
+          `▫️ ${escHtml(t.toman)}: <code>${o.amount}</code> (${toman})`,
+          `▫️ ${escHtml(t.rial)}: <code>${o.amount * 10}</code> (${rial})`,
           DIV,
           ...(note ? [escHtml(note), ""] : []),
+          `⏳ ${escHtml(t.orderTimeoutHint)}: <b>${timeoutMin} ${escHtml(t.minutesUnit)}</b>`,
           `👇 ${escHtml(t.receipt)}`,
         ]
       : [
           `💳 <b>${escHtml(t.card)}</b>`,
-          `${toman} ${escHtml(t.toman)} (${rial} ${escHtml(t.rial)})`,
-          ...(prettyNum ? [`<code>${escHtml(prettyNum)}</code>`] : []),
+          ...intro,
+          `💰 ${escHtml(t.toman)}: <code>${o.amount}</code> (${toman})`,
+          `💰 ${escHtml(t.rial)}: <code>${o.amount * 10}</code> (${rial})`,
+          ...(prettyNum ? [`<code>${escHtml(rawNum || prettyNum)}</code>`] : []),
           ...(holder ? [escHtml(holder)] : []),
           ...(note ? [escHtml(note)] : []),
           escHtml(t.receipt),
         ];
     const buttons: Button[][] = [];
-    if (rawNum) buttons.push([copyBtn("📋 " + t.copyCard, rawNum, "primary")]);
-    buttons.push([
-      copyBtn("📋 " + t.copyToman, String(o.amount)),
-      copyBtn("📋 " + t.copyRial, String(o.amount * 10)),
-    ]);
-    if (on(s, "c2c_copy_holder") && holder)
-      buttons.push([copyBtn("📋 " + t.copyHolder, holder)]);
+    if (copyEnabled) {
+      if (rawNum) buttons.push([copyBtn("📋 " + t.copyCard, rawNum, "primary")]);
+      buttons.push([
+        copyBtn("📋 " + t.copyToman, String(o.amount)),
+        copyBtn("📋 " + t.copyRial, String(o.amount * 10)),
+      ]);
+      if (on(s, "c2c_copy_holder") && holder)
+        buttons.push([copyBtn("📋 " + t.copyHolder, holder)]);
+    }
     return state(
       { action: "receipt", value: o.id },
       lines.join("\n"),
@@ -366,137 +503,655 @@ async function handle(
       {
         protect_content: on(s, "c2c_protect_card"),
         fresh: on(s, "c2c_protect_card"),
-        nav: [btn("❌ " + t.cancel, "home", "danger")],
+        nav: [btn("❌ " + t.orderCancel, "cancelorder:" + o.id, "danger")],
       },
     );
   };
-  const pay = async (intent: Intent) => {
-    const o = await checkout(e, uid, intent);
-    if (["failed", "fulfilled"].includes(o.status)) return notifyOrder(e, o);
-    if (o.method === "card") return renderCardPayment(o);
-    const result = await summary(e, o, s);
-    return say(
-      `🌐 <b>${escHtml(t.gateway)}</b>\n${DIV}\n💰 ${escHtml(t.finalPayable)}: <b>${o.amount.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>\n🆔 <code>${escHtml(o.id)}</code>`,
-      result.checkout_url
-        ? [[urlBtn("💳 " + t.pay, result.checkout_url, "primary")]]
-        : [],
-    );
-  };
+
   const topupMethods = async () => {
     if (!on(s, "wallet_enabled")) return [];
     return (await paymentMethods(e, s)).filter((mt) => mt !== "wallet");
   };
-  const methods = async (i: Intent) => {
+
+  const pay = async (intent: Intent) => {
+    let o: Order;
+    try {
+      o = await checkout(e, uid, intent);
+    } catch (err) {
+      if (err instanceof Problem && err.code === "funds") {
+        const canTopup = (await topupMethods()).length > 0;
+        return say(
+          [
+            `⚠️ <b>${escHtml(t.insufficientBalance)}</b>`,
+            DIV,
+            `👛 ${escHtml(t.balance)}: <b>${u.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+            ...(canTopup ? [escHtml(t.topupFirst)] : []),
+          ].join("\n"),
+          canTopup ? [[btn("➕ " + t.topup, "topup", "success")]] : [],
+          { inline: true },
+        );
+      }
+      throw err;
+    }
+    if (["failed", "fulfilled"].includes(o.status)) return notifyOrder(e, o);
+    if (o.method === "card") return renderCardPayment(o);
+    const result = await summary(e, o, s);
+    const timeoutMin = Number(s.discount_order_expiry_minutes) || 60;
+    return say(
+      [
+        `🌐 <b>${escHtml(t.gateway)}</b>`,
+        DIV,
+        `💰 ${escHtml(t.finalPayable)}: <b>${o.amount.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+        `🆔 <code>${escHtml(o.id)}</code>`,
+        `⏳ ${escHtml(t.orderTimeoutHint)}: <b>${timeoutMin} ${escHtml(t.minutesUnit)}</b>`,
+      ].join("\n"),
+      [
+        ...(result.checkout_url
+          ? [[urlBtn("💳 " + t.pay, result.checkout_url, "primary")]]
+          : []),
+        [btn("🧾 " + t.orderDetails, "order:" + o.id)],
+      ],
+      { inline: true },
+    );
+  };
+
+  const methods = async (i: Intent, banner = "") => {
     const topup = i.amount !== undefined;
     const available = topup ? await topupMethods() : await paymentMethods(e, s);
     if (!available.length)
-      return say(`⚠️ ${escHtml(t[topup ? "topupUnavailable" : "paymentUnavailable"])}`);
-    const checkoutId = i.key.split(":").at(-1);
-    const buttons: Button[][] = available.map((mt) => [
-      btn(
-        methodLabel(mt),
-        "pay:" + mt + ":" + checkoutId,
-        mt === "wallet" ? "success" : "primary",
-      ),
-    ]);
-    if (i.plan || i.subscription)
-      buttons.push([
-        btn(
-          "🎟 " + t.discount + (i.discount ? " · " + i.discount : ""),
-          "discount:" + checkoutId,
-        ),
-      ]);
-    const header = [
+      return say(
+        `⚠️ ${escHtml(t[topup ? "topupUnavailable" : "paymentUnavailable"])}`,
+      );
+    let itemTitle = topup ? t.topup : "";
+    let basePrice = i.amount ?? 0;
+    if (i.plan) {
+      const p = await one<{ name: string; price: number }>(
+        e,
+        "SELECT name,price FROM plans WHERE id=?",
+        i.plan,
+      );
+      if (p) {
+        itemTitle = p.name;
+        basePrice = p.price;
+      }
+    } else if (i.subscription) {
+      const sub = await subscriptionSummary(e, uid, i.subscription);
+      if (sub) {
+        itemTitle = `${sub.name} (${t[i.mode || "incremental"] || i.mode})`;
+        basePrice = sub.price;
+      }
+    }
+    let discountPercent = 0;
+    let finalPrice = basePrice;
+    let discountCode = i.discount;
+    if (discountCode && basePrice > 0) {
+      const codeRow = await one<{ code: string; percent: number }>(
+        e,
+        "SELECT code,percent FROM discount_codes WHERE code=? AND uses<max_uses AND (expires_at=0 OR expires_at>?)",
+        discountCode.toUpperCase(),
+        Date.now(),
+      );
+      if (codeRow) {
+        discountCode = codeRow.code;
+        discountPercent = codeRow.percent;
+        finalPrice = Math.ceil((basePrice * (100 - discountPercent)) / 100);
+      } else {
+        discountCode = undefined;
+      }
+    }
+    const normalizedIntent: Intent = { ...i, discount: discountCode };
+    const saved = basePrice - finalPrice;
+    const checkoutId = normalizedIntent.key.split(":").at(-1);
+    const buttons: Button[][] =
+      !topup && finalPrice === 0 && discountCode
+        ? [
+            [
+              btn(
+                "🎁 " + t.freeCheckout,
+                "pay:wallet:" + checkoutId,
+                "success",
+              ),
+            ],
+          ]
+        : available.map((mt) => [
+            btn(
+              mt === "wallet" && finalPrice > 0 && u.balance < finalPrice
+                ? `👛 ${t.debit} (${isFa ? "موجودی ناکافی" : "low balance"})`
+                : methodLabel(mt),
+              "pay:" + mt + ":" + checkoutId,
+              mt === "wallet" ? "success" : "primary",
+            ),
+          ]);
+    if (normalizedIntent.plan || normalizedIntent.subscription) {
+      buttons.push(
+        discountCode
+          ? [
+              btn(
+                "🎟 " + t.changeDiscount + " (" + discountCode + ")",
+                "discount:" + checkoutId,
+              ),
+              btn("🗑 " + t.removeDiscount, "remdisc:" + checkoutId, "danger"),
+            ]
+          : [btn("🎟 " + t.discount, "discount:" + checkoutId)],
+      );
+    }
+    if (
+      !topup &&
+      on(s, "wallet_enabled") &&
+      finalPrice > 0 &&
+      u.balance < finalPrice &&
+      (await topupMethods()).length > 0
+    ) {
+      buttons.push([btn("➕ " + t.topup, "topup", "success")]);
+    }
+    const headerLines = [
+      ...(banner ? [banner, ""] : []),
       `💳 <b>${escHtml(t.pay)}</b>`,
       DIV,
-      ...(i.amount !== undefined
-        ? [`💰 ${escHtml(t.amount)}: <b>${i.amount.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`]
+      ...(itemTitle ? [`📦 <b>${escHtml(itemTitle)}</b>`] : []),
+      ...(saved > 0
+        ? [
+            `🏷 ${escHtml(t.basePrice)}: <s>${basePrice.toLocaleString(u.lang)}</s> ${escHtml(t.toman)}`,
+            `🎟 ${escHtml(t.discountSaved)} (<code>${escHtml(discountCode)}</code> · ${discountPercent}%): -<b>${saved.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+          ]
         : []),
-      `👛 ${escHtml(t.balance)}: <b>${u.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
-      ...(i.discount
-        ? [`🎟 ${escHtml(t.discount)}: <code>${escHtml(i.discount)}</code>`]
+      `💰 ${escHtml(t.finalPayable)}: <b>${finalPrice.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+      ...(on(s, "wallet_enabled")
+        ? [
+            `👛 ${escHtml(t.balance)}: <b>${u.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>` +
+              (!topup && finalPrice > 0
+                ? u.balance >= finalPrice
+                  ? ` · ✅ ${escHtml(t.walletCovers)}`
+                  : ` · ⚠️ ${escHtml(t.walletNeedMore)}: ${(finalPrice - u.balance).toLocaleString(u.lang)} ${escHtml(t.toman)}`
+                : ""),
+          ]
         : []),
       "",
       isFa ? "لطفاً روش پرداخت را انتخاب کنید:" : "Choose a payment method:",
-    ].join("\n");
-    return state({ action: "methods", intent: i }, header, buttons, {
-      nav: [btn("❌ " + t.cancel, "home", "danger")],
-    });
-  };
-  const current = async () => {
-    const row = await one<{ count: number; payload: string }>(
-      e,
-      "SELECT count,payload FROM events WHERE key=? AND expires_at>?",
-      fsm,
-      Date.now(),
+    ];
+    return state(
+      { action: "methods", intent: normalizedIntent },
+      headerLines.join("\n"),
+      buttons,
+      {
+        nav: [
+          btn(
+            "❌ " + t.cancel,
+            normalizedIntent.subscription
+              ? "service:" + normalizedIntent.subscription
+              : normalizedIntent.plan
+                ? "plan:" + normalizedIntent.plan
+                : "wallet",
+            "danger",
+          ),
+        ],
+      },
     );
-    if (!row) return null;
-    const st =
-      (await getKV<State>(e, fsm + ":telegram:" + row.count)) ??
-      (JSON.parse(row.payload) as State);
-    if (!data)
-      check(
-        await run(
-          e,
-          "DELETE FROM events WHERE key=? AND count=?",
-          fsm,
-          row.count,
-        ),
-        "timeout",
+  };
+
+  const renderSection = (secIdx: number, banner = "") => {
+    const sec = schema[secIdx];
+    check(sec);
+    const items = sec.fields
+      .filter((f) => f.type !== "secret")
+      .map((f) => {
+        let prefix = "✏️ ";
+        let suffix = "";
+        if (f.type === "boolean") {
+          prefix = on(s, f.key) ? "🟢 " : "🔴 ";
+        } else if (
+          Object.hasOwn(SELECT_CHOICES, f.type) ||
+          f.key === "main_menu_columns"
+        ) {
+          const val = s[f.key] || "";
+          suffix = val ? ` · ${t[val] || val}` : "";
+        }
+        return [
+          btn(
+            `${prefix}${t["setting." + f.key]}${suffix}`,
+            "set:" + fields.indexOf(f),
+          ),
+        ];
+      });
+    return say(
+      (banner ? banner + "\n\n" : "") +
+        `⚙️ <b>${escHtml(t.settings)} · ${escHtml(t[sec.section])}</b>`,
+      items,
+      { nav: backTo("adm:settings", t.settings) },
+    );
+  };
+
+  const renderServiceCard = async (
+    sid: string,
+    banner = "",
+  ) => {
+    const sub = await service(e, sid);
+    check(sub.telegram_id === uid || admin, "auth");
+    const manage = admin && sub.telegram_id !== uid;
+    const ls = await links(e, sid);
+    const values = await Promise.all(
+      ls.map(async (l) => ({
+        l,
+        stats: await usage(e, l).catch(() => undefined),
+      })),
+    );
+    const pooled = sub.quota_bytes !== null;
+    const limit = (bytes: number, unit: number) =>
+      bytes ? (bytes / unit).toFixed(2) : t.unlimited;
+    const lines = values.map(({ l, stats: v }) => {
+      if (!v) return `🔴 ${l.kind} · ${t.offline}`;
+      const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
+      const used =
+        l.kind === "dn3-ui" && !pooled ? metered(l, v.down) : v.up + v.down;
+      const expires =
+        v.expiry > 0
+          ? fmtDate(v.expiry - 1)
+          : v.expiry < 0
+            ? t.onHold
+            : l.kind === "dn3-ui" && l.duration_days
+              ? l.duration_days +
+                " " +
+                (l.duration_days === 1
+                  ? t.dayUnit
+                  : t.days.toLocaleLowerCase(u.lang)) +
+                " · " +
+                t.afterIp
+              : t.unlimited;
+      const bar =
+        !pooled && v.total
+          ? `\n${progressBar(used, v.total)} ${Math.min(100, Math.round((used / v.total) * 100))}%`
+          : "";
+      const ipNote =
+        l.kind === "dn3-ui" && l.client_ip
+          ? `\n📡 ${t.registered}: ${l.client_ip}`
+          : "";
+      // Preserve exact summary format asserted by automated tests
+      return `${statusDot(v.status)} ${l.kind} · ${t[v.status] || v.status} · ${(used / unit).toFixed(2)}${pooled ? "" : " / " + limit(v.total, unit)} GB · ${expires}${bar}${ipNote}`;
+    });
+    if (sub.quota_bytes !== null) {
+      const q = sharedUsage(sub.quota_bytes, values);
+      const qUsed = q.up + q.down;
+      const qBar = q.total
+        ? `\n${progressBar(qUsed, q.total)} ${Math.min(100, Math.round((qUsed / q.total) * 100))}%`
+        : "";
+      lines.unshift(
+        `📊 <b>${escHtml(t.sharedQuota)}</b> · ${(qUsed / GiB).toFixed(2)} / ${limit(q.total, GiB)} GB${qBar}${q.status === "quotaExhausted" ? "\n⚠️ " + escHtml(t.quotaExhausted) : ""}`,
       );
-    return st;
+    }
+    const { raw: url, page: originalPortalUrl } = subscriptionUrls(
+      e,
+      sub.sub_token,
+    );
+    const access =
+      !manage && sub.status !== "processing" ? await shortPortal(e, sub.id) : null;
+    const portalUrl = access?.url || originalPortalUrl;
+    const plan = await one<{ name: string; created_at?: number }>(
+      e,
+      "SELECT p.name, s.created_at FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.id=?",
+      sub.id,
+    );
+    const hasVpn = ls.some((x) => x.kind === "3x-ui");
+    const hasDns = ls.some((x) => x.kind === "dn3-ui");
+    const hasExternalActive = ls.some(
+      (x) => x.external_client_id && x.status === "active",
+    );
+    const anyDisabled = values.some((x) => x.stats?.status === "disabled");
+    const canToggle =
+      !sub.trial &&
+      sub.status === "active" &&
+      hasExternalActive &&
+      (manage || on(s, "svc_show_toggle"));
+    const canCut =
+      !sub.trial &&
+      hasVpn &&
+      sub.status === "active" &&
+      (manage || on(s, "svc_show_cut_access"));
+    const body = [
+      ...(banner ? [banner, ""] : []),
+      `${statusDot(sub.status)} <b>${escHtml(plan?.name || t.services)}</b>`,
+      `🆔 <code>${escHtml(sub.id)}</code>` +
+        (plan?.created_at ? ` · 🗓 ${escHtml(fmtDate(plan.created_at))}` : ""),
+      `<blockquote>${lines.join("\n")}</blockquote>`,
+      ...(hasVpn ? [`🔗 <code>${escHtml(url)}</code>`] : []),
+    ].join("\n");
+    const buttons: Button[][] = [
+      [
+        urlBtn("🌐 " + t.subscription, portalUrl, "primary"),
+        ...(sub.trial ? [] : [btn("🔄 " + t.renew, "renew:" + sid, "success")]),
+      ],
+      hasVpn
+        ? [
+            copyBtn(isFa ? "کپی لینک اتصال VPN" : "Copy VPN import URL", url),
+            btn("🔍 " + t.inquiry, "inq:" + sid),
+          ]
+        : [btn("🔍 " + t.inquiry, "inq:" + sid)],
+      [
+        btn("♻️ " + t.refresh, "svcref:" + sid),
+        ...(hasVpn || hasDns
+          ? [
+              btn(
+                "📋 " + (hasVpn ? t.individualConfigs : t.dnsEndpointsShort),
+                "svclinks:" + sid,
+              ),
+            ]
+          : []),
+      ],
+    ];
+    const controlRow: Button[] = [];
+    if (canToggle) {
+      controlRow.push(
+        btn(
+          anyDisabled ? "🟢 " + t.enable : "🔴 " + t.disable,
+          "svctoggle:" + sid + ":" + (anyDisabled ? "1" : "0"),
+          anyDisabled ? "success" : undefined,
+        ),
+      );
+    }
+    if (canCut) {
+      controlRow.push(btn("🚫 " + t.cutAccess, "svccut:" + sid));
+    }
+    if (controlRow.length) buttons.push(controlRow);
+    buttons.push([
+      btn("📜 " + t.serviceHistory, "svchist:" + sid),
+      ...(!manage
+        ? [btn("⚠️ " + t.reportIssue, "support:" + sid)]
+        : []),
+    ]);
+    if (hasDns) {
+      const dnsRow: Button[] = [urlBtn("📡 " + t.activate, portalUrl, "success")];
+      if (!manage && on(s, "manual_ip"))
+        dnsRow.push(btn("✏️ " + t.manualIpBtn, "svcdns:" + sid));
+      buttons.push(dnsRow);
+    }
+    if (access) {
+      buttons.push([
+        copyBtn(
+          isFa ? "کپی آدرس کوتاه پنل" : "Copy short portal address",
+          access.url,
+        ),
+      ]);
+    }
+    if (manage) {
+      buttons.push([btn("🗑 " + t.delete, "askdel:" + sid, "danger")]);
+    } else if (on(s, "svc_show_delete") && sub.status !== "processing") {
+      buttons.push([btn("🗑 " + t.delete, "userdel:" + sid, "danger")]);
+    }
+    return say(body, buttons, {
+      inline: true,
+      nav: backTo(manage ? "inspect:" + sub.telegram_id : "services", t.services),
+    });
   };
 
   if (!data) {
-    const st = await current();
-    if (!st) return showMainKeyboard(escHtml(t.keyboardHint));
+    const active = await readState();
+    if (!active) return showMainKeyboard(escHtml(t.keyboardHint));
+    const { st, count } = active;
     const v = st.value || "";
     if (st.action === "receipt") {
       const fileId = m?.photo?.at(-1)?.file_id || m?.document?.file_id;
-      check(text || fileId);
+      if (!text && !fileId) {
+        return say(
+          `⚠️ ${escHtml(t.receipt)}\n${escHtml(t.tryAgainOrCancel)}`,
+          [],
+          {
+            inline: true,
+            nav: [btn("❌ " + t.orderCancel, "cancelorder:" + v, "danger")],
+          },
+        );
+      }
+      await consumeState(count);
       await receipt(e, uid, v, text || m?.caption || "", fileId);
       return say(
         `✅ <b>${escHtml(t.review)}</b>\n🆔 <code>${escHtml(v)}</code>`,
-        [[btn("📦 " + t.services, "services")]],
+        [
+          [
+            btn("🧾 " + t.myOrders, "orders", "primary"),
+            btn("📦 " + t.services, "services"),
+          ],
+        ],
       );
     }
-    if (st.action === "discount" && st.intent)
-      return methods({ ...st.intent, discount: field(text, 40) });
+    if (st.action === "discount" && st.intent) {
+      const checkoutId = st.intent.key.split(":").at(-1);
+      const rawCode = text.trim().slice(0, 40).toUpperCase();
+      const codeRow = rawCode
+        ? await one<{ code: string; percent: number }>(
+            e,
+            "SELECT code,percent FROM discount_codes WHERE code=? AND uses<max_uses AND (expires_at=0 OR expires_at>?)",
+            rawCode,
+            Date.now(),
+          )
+        : null;
+      if (!codeRow) {
+        return say(
+          `❌ <b>${escHtml(t.badDiscount)}</b>\n${escHtml(t.tryAgainOrCancel)}`,
+          [[btn("⬅️ " + t.back, "payback:" + checkoutId)]],
+          { inline: true, nav: [btn("❌ " + t.cancel, "home", "danger")] },
+        );
+      }
+      await consumeState(count);
+      return methods(
+        { ...st.intent, discount: codeRow.code },
+        `✅ <b>${escHtml(t.discountApplied)}</b> · <code>${escHtml(codeRow.code)}</code> (${codeRow.percent}%)`,
+      );
+    }
     if (st.action === "topup") {
-      if (!(await topupMethods()).length) return say(t.topupUnavailable);
+      if (!(await topupMethods()).length) {
+        await consumeState(count);
+        return say(`⚠️ ${escHtml(t.topupUnavailable)}`);
+      }
+      const min = Number(s.min_amount_wallet_topup);
+      const cleaned = cleanNum(text);
+      const parsed = /^\d+$/.test(cleaned) ? Number(cleaned) : NaN;
+      if (!Number.isSafeInteger(parsed) || parsed < min || parsed > 1e12) {
+        const presets = TOPUP_PRESETS.filter((p) => p >= min);
+        const presetRows: Button[][] = [];
+        for (let i = 0; i < presets.length; i += 2) {
+          presetRows.push(
+            presets.slice(i, i + 2).map((amt) =>
+              btn(
+                `${amt.toLocaleString(u.lang)} ${t.toman}`,
+                "topup:" + amt,
+                "primary",
+              ),
+            ),
+          );
+        }
+        return say(
+          `⚠️ <b>${escHtml(t.invalid)}</b>\n${escHtml(t.minimum)}: <b>${min.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>\n${escHtml(t.tryAgainOrCancel)}`,
+          presetRows,
+          { inline: true, nav: backTo("wallet", t.wallet) },
+        );
+      }
+      await consumeState(count);
       return methods({
-        amount: integer(digits(text), +s.min_amount_wallet_topup),
+        amount: parsed,
         method: "card",
         key,
       });
     }
     if (st.action === "ticket") {
-      check(on(s, "support_ticket_new_enabled"));
-      const out = await ticket(e, uid, Number(v), text, false, st.subscription);
+      const tid = Number(v);
+      if (!tid) check(on(s, "support_ticket_new_enabled"), "disabled");
+      if (!text) {
+        return say(
+          `⚠️ ${escHtml(t.message)}\n${escHtml(t.tryAgainOrCancel)}`,
+          [],
+          { inline: true, nav: backTo(tid ? "ticket:" + tid : "support") },
+        );
+      }
+      await consumeState(count);
+      const out = await ticket(e, uid, tid, text, false, st.subscription);
       return say(
         `✅ <b>${escHtml(t.saved)}</b> · <code>#${out.id}</code>`,
-        [[btn("📂 #" + out.id, "ticket:" + out.id)]],
+        [[btn("📂 #" + out.id, "ticket:" + out.id, "primary")]],
+        { nav: backTo("support", t.support) },
       );
     }
+    if (st.action === "manualip") {
+      const subId = st.subscription || "";
+      const linkId = integer(v);
+      let validIp = "";
+      try {
+        validIp = ipAddress(text);
+      } catch {
+        return say(
+          `⚠️ <b>${escHtml(t.badIP)}</b>\n${escHtml(t.tryAgainOrCancel)}`,
+          [],
+          { inline: true, nav: backTo("service:" + subId) },
+        );
+      }
+      check(on(s, "manual_ip"), "disabled");
+      const sub = await service(e, subId);
+      check(sub.telegram_id === uid, "auth");
+      await consumeState(count);
+      await activate(e, sub.id, linkId, validIp);
+      return renderServiceCard(sub.id, `✅ <b>${escHtml(t.manualIpSaved)}</b> · <code>${escHtml(validIp)}</code>`);
+    }
     check(admin, "auth");
+    if (st.action === "usrsearch") {
+      if (!text) {
+        return say(
+          `⚠️ ${escHtml(t.searchUserPrompt)}`,
+          [],
+          { inline: true, nav: backTo("adm:users", t.users) },
+        );
+      }
+      await consumeState(count);
+      const q = cleanNum(text);
+      const like = "%" + text + "%";
+      const found = await rows<User>(
+        e,
+        `SELECT * FROM users WHERE CAST(telegram_id AS TEXT) LIKE ? OR name LIKE ? ORDER BY rowid DESC LIMIT 20`,
+        "%" + q + "%",
+        like,
+      );
+      return say(
+        found.length
+          ? `🔍 <b>${escHtml(t.searchUser)}</b> · <code>${escHtml(text)}</code> (${found.length})`
+          : `◌ ${escHtml(t.noResults)}`,
+        found.map((x) => [
+          btn(
+            `${x.banned ? "🔴" : "🟢"} ${x.name} · ${x.telegram_id}`,
+            "usr:" + x.telegram_id,
+          ),
+        ]),
+        { nav: backTo("adm:users", t.users) },
+      );
+    }
     if (st.action === "setting") {
       const f = fields.find((x) => x.key === v);
       check(f && f.type !== "secret");
-      const value = f.type === "number" ? digits(text) : text;
-      return perform("settings", { [v]: value === "-" ? "" : value });
+      await consumeState(count);
+      const value = f.type === "number" ? cleanNum(text) : text;
+      const secIdx = schema.findIndex((sec) =>
+        sec.fields.some((x) => x.key === v),
+      );
+      return perform(
+        "settings",
+        { [v]: value === "-" ? "" : value },
+        secIdx >= 0 ? "sec:" + secIdx : "adm:settings",
+        t.settings,
+      );
     }
-    if (st.action === "adjust")
-      return perform("adjust", { telegram_id: v, delta: digits(text), key });
-    if (st.action === "msg")
-      return perform("message", { telegram_id: v, body: text });
-    if (st.action === "broadcast") return perform("broadcast", { body: text });
-    if (st.action === "category") return perform("categories", { name: text });
-    if (st.action === "reply") return perform("reply", { id: v, body: text });
+    if (st.action === "adjust") {
+      await consumeState(count);
+      return perform(
+        "adjust",
+        { telegram_id: v, delta: cleanNum(text), key },
+        "usr:" + v,
+        t.user,
+      );
+    }
+    if (st.action === "msg") {
+      await consumeState(count);
+      return perform(
+        "message",
+        { telegram_id: v, body: text },
+        "usr:" + v,
+        t.user,
+      );
+    }
+    if (st.action === "broadcast") {
+      const body = field(text, 3500);
+      await consumeState(count);
+      const total = await required<{ n: number }>(
+        e,
+        "SELECT COUNT(*) AS n FROM users WHERE banned=0",
+      );
+      return state(
+        { action: "broadcast_confirm", value: body },
+        [
+          `📣 <b>${escHtml(t.broadcastPreviewTitle)}</b>`,
+          DIV,
+          `👥 ${escHtml(t.recipientsCount)}: <b>${total.n}</b>`,
+          DIV,
+          `<blockquote>${escHtml(body.slice(0, 1200))}</blockquote>`,
+        ].join("\n"),
+        [[btn("✅ " + t.confirmBroadcastBtn, "bcastok", "success")]],
+        { nav: [btn("❌ " + t.cancel, "admin", "danger")] },
+      );
+    }
+    if (st.action === "category") {
+      await consumeState(count);
+      return perform("categories", { name: text }, "admin", t.admin);
+    }
+    if (st.action === "reply") {
+      await consumeState(count);
+      return perform("reply", { id: v, body: text }, "aticket:" + v, "#" + v);
+    }
     if (st.action === "restore") {
-      check(String(uid) === e.OWNER_ID && m?.document?.file_id, "auth");
-      await restoreTelegram(e, integer(v, 0), m.document.file_id);
-      return say(`✅ <b>${escHtml(t.saved)}</b>`, [backTo("admin", t.admin)]);
+      check(String(uid) === e.OWNER_ID, "auth");
+      const fileId = m?.document?.file_id;
+      if (!fileId) {
+        return say(
+          `⚠️ ${escHtml(t.file)}\n${escHtml(t.tryAgainOrCancel)}`,
+          [],
+          { inline: true, nav: backTo("adm:restore", t.restore) },
+        );
+      }
+      const panelId = integer(v, 0);
+      let info: Awaited<ReturnType<typeof inspectTelegramRestore>>;
+      try {
+        info = await inspectTelegramRestore(e, panelId, fileId);
+      } catch (err) {
+        const msg =
+          t[err instanceof Problem ? err.code : "invalid"] || t.invalid;
+        return say(
+          `❌ <b>${escHtml(msg)}</b>\n${escHtml(t.tryAgainOrCancel)}`,
+          [],
+          { inline: true, nav: backTo("adm:restore", t.restore) },
+        );
+      }
+      await consumeState(count);
+      const kbSize =
+        info.size >= 1024 * 1024
+          ? `${(info.size / (1024 * 1024)).toFixed(2)} MB`
+          : `${(info.size / 1024).toFixed(1)} KB`;
+      const previewLines = [
+        `♻️ <b>${escHtml(t.restorePreviewTitle)}</b>`,
+        DIV,
+        `📦 ${escHtml(kbSize)}`,
+        ...(info.kind === "store" && info.preview
+          ? [
+              ...(info.preview.created
+                ? [`📅 ${escHtml(fmtDate(info.preview.created, true))}`]
+                : []),
+              `👥 ${escHtml(t.users)}: <b>${info.preview.counts.users}</b> · 📦 ${escHtml(t.services)}: <b>${info.preview.counts.subscriptions}</b>`,
+              `🧾 ${escHtml(t.orders)}: <b>${info.preview.counts.orders}</b> · 🖥 ${escHtml(t.panels)}: <b>${info.preview.counts.panels}</b> · 🏷 ${escHtml(t.plans)}: <b>${info.preview.counts.plans}</b>`,
+            ]
+          : [`🖥 ${escHtml(info.kind)} · #${panelId}`]),
+        DIV,
+        `⚠️ ${escHtml(t.restoreHint)}`,
+      ];
+      return state(
+        { action: "restore_confirm", value: String(panelId), extra: fileId },
+        previewLines.join("\n"),
+        [[btn("⚠️ " + t.confirmRestoreBtn, "restoreok:" + panelId, "danger")]],
+        { nav: [btn("❌ " + t.cancel, "adm:restore")] },
+      );
     }
+    await consumeState(count);
     return say(t.timeout);
   }
 
@@ -507,8 +1162,10 @@ async function handle(
       `👋 <b>${escHtml(s.store_name)}</b>`,
       DIV,
       escHtml(s.welcome_text || t.welcomeSub || t.welcome),
+      ...(s.dsub_notice ? ["", `📢 ${escHtml(s.dsub_notice)}`] : []),
     ].join("\n");
-    if (tapped) return showMainKeyboard(greeting);
+    if (tapped || !on(s, "main_menu_inline_enabled"))
+      return showMainKeyboard(greeting);
     const { inline } = mainButtons(s, t, admin);
     if (on(s, "miniapp_enabled"))
       inline.unshift([web("/mini", "✨ " + t.mini)]);
@@ -519,10 +1176,17 @@ async function handle(
   }
 
   if (action === "acct") {
-    const counts = await required<{ subs: number; orders: number }>(
+    const counts = await required<{
+      subs: number;
+      orders: number;
+      pending: number;
+    }>(
       e,
-      `SELECT (SELECT COUNT(*) FROM subscriptions WHERE telegram_id=? AND status IN ('active','pending_ip')) AS subs,
-              (SELECT COUNT(*) FROM orders WHERE telegram_id=? AND status='fulfilled') AS orders`,
+      `SELECT
+        (SELECT COUNT(*) FROM subscriptions WHERE telegram_id=? AND status IN ('active','pending_ip')) AS subs,
+        (SELECT COUNT(*) FROM orders WHERE telegram_id=? AND status='fulfilled') AS orders,
+        (SELECT COUNT(*) FROM orders WHERE telegram_id=? AND status IN ('pending','review','failed')) AS pending`,
+      uid,
       uid,
       uid,
     );
@@ -534,17 +1198,139 @@ async function handle(
         ? [`👤 @${escHtml(who.username)}`]
         : [`👤 ${escHtml(u.name)}`]),
       ...(on(s, "wallet_enabled")
-        ? [`👛 ${escHtml(t.balance)}: <b>${u.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`]
+        ? [
+            `👛 ${escHtml(t.balance)}: <b>${u.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+          ]
         : []),
-      `📦 ${escHtml(t.activeServicesCount)}: <b>${counts.subs}</b> · ${escHtml(t.ordersCount)}: <b>${counts.orders}</b>`,
+      `📦 ${escHtml(t.activeServicesCount)}: <b>${counts.subs}</b> · ${escHtml(t.ordersCount)}: <b>${counts.orders}</b>` +
+        (counts.pending
+          ? `\n⏳ ${escHtml(t.pendingOrders)}: <b>${counts.pending}</b>`
+          : ""),
     ];
     return say(lines.join("\n"), [
-      [btn("📦 " + t.services, "services", "primary")],
+      [
+        btn(
+          `📦 ${t.services}${counts.subs ? ` (${counts.subs})` : ""}`,
+          "services",
+          "primary",
+        ),
+        btn(
+          `🧾 ${t.myOrders}${counts.pending ? ` (${counts.pending})` : ""}`,
+          "orders",
+        ),
+      ],
       ...(on(s, "wallet_enabled")
-        ? [[btn("👛 " + (s.btn_wallet || t.wallet), "wallet"), btn("➕ " + t.topup, "topup", "success")]]
+        ? [
+            [
+              btn("👛 " + (s.btn_wallet || t.wallet), "wallet"),
+              btn("➕ " + t.topup, "topup", "success"),
+            ],
+          ]
         : []),
       [btn("📞 " + t.support, "support"), btn("🌐 " + t.language, "language")],
     ]);
+  }
+
+  if (action === "orders") {
+    const list = await rows<
+      Pick<Order, "id" | "kind" | "status" | "amount" | "method" | "created_at"> & {
+        plan_name: string | null;
+      }
+    >(
+      e,
+      `SELECT o.id,o.kind,o.status,o.amount,o.method,o.created_at,p.name AS plan_name
+         FROM orders o LEFT JOIN plans p ON p.id=o.plan_id
+        WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 15`,
+      uid,
+    );
+    return say(
+      list.length
+        ? `🧾 <b>${escHtml(t.myOrders)}</b>\n${DIV}\n${isFa ? "برای مشاهده جزئیات، ارسال رسید یا لغو، یک سفارش را انتخاب کنید:" : "Select an order for details, receipt submission, or cancellation:"}`
+        : `◌ ${escHtml(t.nothing)}`,
+      list.map((o) => [
+        btn(
+          `${statusDot(o.status)} ${o.plan_name || orderKindLabel(o.kind)} · ${o.amount.toLocaleString(u.lang)} ${t.toman} · ${t[o.status] || o.status}`,
+          "order:" + o.id,
+        ),
+      ]),
+      { inline: true, nav: backTo("acct", t.accountHub) },
+    );
+  }
+
+  if (action === "order") {
+    const o = await getOrder(e, a);
+    check(o.telegram_id === uid || admin, "auth");
+    const planRow = o.plan_id
+      ? await one<{ name: string }>(
+          e,
+          "SELECT name FROM plans WHERE id=?",
+          o.plan_id,
+        )
+      : null;
+    const lines = [
+      `${statusDot(o.status)} <b>${escHtml(t.orderDetails)}</b>`,
+      DIV,
+      `🆔 <code>${escHtml(o.id)}</code>`,
+      `📌 ${escHtml(t.kind)}: <b>${escHtml(orderKindLabel(o.kind))}</b>${planRow ? " · " + escHtml(planRow.name) : ""}`,
+      `💰 ${escHtml(t.priceLabel)}: <b>${o.amount.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+      ...(o.discount
+        ? [`🎟 ${escHtml(t.discount)}: <code>${escHtml(o.discount)}</code>`]
+        : []),
+      `📊 ${escHtml(t.status)}: <b>${escHtml(t[o.status] || o.status)}</b>`,
+      `🗓 ${escHtml(t.date)}: ${escHtml(fmtDate(o.created_at, true))}`,
+    ];
+    const buttons: Button[][] = [];
+    if (o.status === "pending" && o.method === "card" && o.telegram_id === uid) {
+      buttons.push([
+        btn("📤 " + t.resumeReceipt, "resumereceipt:" + o.id, "primary"),
+        btn("❌ " + t.orderCancel, "cancelorder:" + o.id, "danger"),
+      ]);
+    } else if (o.status === "pending" && o.method === "gateway" && o.checkout_url) {
+      buttons.push([urlBtn("💳 " + t.pay, o.checkout_url, "primary")]);
+    } else if (o.status === "fulfilled" && o.subscription_id) {
+      buttons.push([
+        btn("📦 " + t.viewService, "service:" + o.subscription_id, "primary"),
+      ]);
+    } else if (o.status === "failed" || o.status === "review") {
+      buttons.push([btn("📞 " + t.support, "support")]);
+    }
+    return say(lines.join("\n"), buttons, {
+      inline: true,
+      nav: backTo("orders", t.myOrders),
+    });
+  }
+
+  if (action === "resumereceipt") {
+    const o = await getOrder(e, a);
+    check(
+      o.telegram_id === uid && o.status === "pending" && o.method === "card",
+      "busy",
+      409,
+    );
+    return renderCardPayment(o);
+  }
+
+  if (action === "cancelorder") {
+    const o = await getOrder(e, a);
+    check(o.telegram_id === uid || admin, "auth");
+    if (o.status !== "pending" || o.method !== "card") {
+      return say(
+        `⚠️ <b>${escHtml(t.busy)}</b>\n🆔 <code>${escHtml(o.id)}</code>`,
+        [[btn("🧾 " + t.myOrders, "orders", "primary")]],
+        { inline: true },
+      );
+    }
+    await cancelPendingCard(e, o.id);
+    return say(
+      `✅ <b>${escHtml(t.orderCancelled)}</b>\n🆔 <code>${escHtml(o.id)}</code>`,
+      [
+        [
+          btn("🛒 " + t.buy, "buy", "primary"),
+          btn("📦 " + t.services, "services"),
+        ],
+      ],
+      { inline: true },
+    );
   }
 
   if (action === "language") {
@@ -566,7 +1352,9 @@ async function handle(
       const row: Button[] = [];
       for (const x of l.languages.slice(i, i + 2)) {
         const mark = x.code === u.lang ? "✅ " : "";
-        row.push(btn(`${mark}${FLAGS[x.code] || "🌐"} ${x.name}`, "language:" + x.code));
+        row.push(
+          btn(`${mark}${FLAGS[x.code] || "🌐"} ${x.name}`, "language:" + x.code),
+        );
       }
       grid.push(row);
     }
@@ -599,21 +1387,65 @@ async function handle(
       on(s, action === "trial" ? "test_enabled" : "buy_enabled"),
       "disabled",
     );
-    const plans = await rows<Plan>(
+    if (action === "trial") {
+      const usedTrial = await one<{ id: string; subscription_id: string | null }>(
+        e,
+        "SELECT id,subscription_id FROM orders WHERE telegram_id=? AND kind='trial' LIMIT 1",
+        uid,
+      );
+      if (usedTrial) {
+        return say(
+          `ℹ️ <b>${escHtml(t.trialUsed)}</b>`,
+          [
+            [
+              ...(usedTrial.subscription_id
+                ? [
+                    btn(
+                      "📦 " + t.viewService,
+                      "service:" + usedTrial.subscription_id,
+                    ),
+                  ]
+                : []),
+              ...(on(s, "buy_enabled")
+                ? [btn("🛒 " + t.buy, "buy", "primary")]
+                : []),
+            ],
+          ],
+          { inline: true },
+        );
+      }
+    }
+    const plans = await rows<Plan & { kinds?: string }>(
       e,
       action === "trial"
-        ? "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE c.enabled=1 AND p.enabled=1 AND p.trial=1 ORDER BY p.id LIMIT 30"
-        : "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE c.enabled=1 AND p.category_id=? AND p.enabled=1 AND p.trial=0 ORDER BY p.id LIMIT 30",
+        ? `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds
+             FROM plans p JOIN categories c ON c.id=p.category_id
+            WHERE c.enabled=1 AND p.enabled=1 AND p.trial=1 ORDER BY p.id LIMIT 30`
+        : `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds
+             FROM plans p JOIN categories c ON c.id=p.category_id
+            WHERE c.enabled=1 AND p.category_id=? AND p.enabled=1 AND p.trial=0 ORDER BY p.id LIMIT 30`,
       ...(action === "trial" ? [] : [integer(a)]),
     );
+    const catRow =
+      action === "cat"
+        ? await one<{ name: string }>(
+            e,
+            "SELECT name FROM categories WHERE id=?",
+            integer(a),
+          )
+        : null;
     const split = s.buy_product_layout === "split" && action !== "trial";
     const rowsKb: Button[][] = plans.map((p) => {
       const cbTarget = (p.trial ? "try:" : "plan:") + p.id;
+      const spec = `${formatVolume(p.volume_gb, t)} · ${formatDuration(p.duration_days, t)}`;
       const priceLabel = p.trial
-        ? t.free
+        ? `${t.free} (${spec})`
         : `${p.price.toLocaleString(u.lang)} ${t.toman}`;
       if (split)
-        return [btn(`✅ ${p.name}`, cbTarget), btn(`💰 ${priceLabel}`, cbTarget, "primary")];
+        return [
+          btn(`✅ ${p.name}`, cbTarget),
+          btn(`💰 ${priceLabel}`, cbTarget, "primary"),
+        ];
       return [
         btn(
           `${p.trial ? "🧪" : "✅"} ${p.name} - ${priceLabel}`,
@@ -621,9 +1453,13 @@ async function handle(
         ),
       ];
     });
+    const title =
+      action === "trial"
+        ? `🧪 <b>${escHtml(t.trial)}</b>`
+        : `📦 <b>${escHtml(catRow?.name || t.plans)}</b>`;
     return say(
       plans.length
-        ? `${action === "trial" ? "🧪" : "📦"} <b>${escHtml(action === "trial" ? t.trial : t.plans)}</b>\n${DIV}`
+        ? `${title}\n${DIV}`
         : `⚠️ ${escHtml(t[action === "trial" ? "noTrials" : "noPlans"])}`,
       rowsKb,
       { nav: action === "trial" ? home : backTo("buy", t.categories) },
@@ -634,9 +1470,11 @@ async function handle(
 
   if (action === "plan" || action === "choose") {
     check(on(s, "buy_enabled"), "disabled");
-    const p = await required<Plan & { category_id: number }>(
+    const p = await required<Plan & { category_id: number; kinds?: string }>(
       e,
-      "SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.enabled=1 AND p.trial=0 AND c.enabled=1",
+      `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds
+         FROM plans p JOIN categories c ON c.id=p.category_id
+        WHERE p.id=? AND p.enabled=1 AND p.trial=0 AND c.enabled=1`,
       integer(a),
     );
     if (action === "choose")
@@ -644,11 +1482,17 @@ async function handle(
     const lines = [
       `📦 <b>${escHtml(p.name)}</b>`,
       DIV,
-      `💰 ${escHtml(t.price)}: <b>${p.price.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
-      `📶 ${escHtml(t.limit)}: <b>${p.volume_gb || t.unlimited} GB</b>  |  ⏳ ${escHtml(t.duration)}: <b>${p.duration_days || t.unlimited} ${escHtml(t.days)}</b>`,
+      `📡 ${escHtml(t.serviceType)}: <b>${escHtml(formatPlanKinds(p.kinds))}</b>`,
+      `💰 ${escHtml(t.priceLabel)}: <b>${p.price.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+      `📶 ${escHtml(t.volumeLabel)}: <b>${escHtml(formatVolume(p.volume_gb, t))}</b>  |  ⏳ ${escHtml(t.durationLabel)}: <b>${escHtml(formatDuration(p.duration_days, t))}</b>`,
       ...(p.start_on_first_use ? [`⚡ ${escHtml(t.firstUse)}`] : []),
       ...(on(s, "wallet_enabled")
-        ? [`👛 ${escHtml(t.balance)}: <b>${u.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`]
+        ? [
+            `👛 ${escHtml(t.balance)}: <b>${u.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>` +
+              (u.balance >= p.price && p.price > 0
+                ? ` · ✅ ${escHtml(t.walletCovers)}`
+                : ""),
+          ]
         : []),
     ];
     return say(
@@ -658,16 +1502,36 @@ async function handle(
     );
   }
 
-  if (action === "discount" || action === "pay") {
-    const st = await current();
-    check(st?.action === "methods" && st.intent, "timeout");
+  if (
+    action === "discount" ||
+    action === "remdisc" ||
+    action === "payback" ||
+    action === "pay"
+  ) {
+    const active = await readState();
+    const st = active?.st;
+    const expectedAction =
+      action === "payback"
+        ? st?.action === "discount" || st?.action === "methods"
+        : st?.action === "methods";
+    check(expectedAction && st?.intent, "timeout");
     check(
       st.intent.key === "telegram:" + (action === "pay" ? b : a),
       "timeout",
     );
+    const checkoutId = st.intent.key.split(":").at(-1);
     if (action === "discount")
-      return state({ ...st, action: "discount" }, `🎟 <b>${escHtml(t.discount)}</b>\n${escHtml(t.enter)}`);
+      return state(
+        { ...st, action: "discount" },
+        `🎟 <b>${escHtml(t.discount)}</b>\n${DIV}\n${escHtml(t.enter)}`,
+        [[btn("⬅️ " + t.back, "payback:" + checkoutId)]],
+        { nav: [btn("❌ " + t.cancel, "home", "danger")] },
+      );
+    if (action === "remdisc")
+      return methods({ ...st.intent, discount: undefined });
+    if (action === "payback") return methods(st.intent);
     check(["card", "wallet", "gateway"].includes(a));
+    await consumeState(active!.count);
     return pay({ ...st.intent, method: a as Intent["method"] });
   }
 
@@ -696,9 +1560,12 @@ async function handle(
     ];
     return say(
       lines.join("\n"),
-      (await topupMethods()).length
-        ? [[btn("➕ " + t.topup, "topup", "success")]]
-        : [],
+      [
+        ...((await topupMethods()).length
+          ? [[btn("➕ " + t.topup, "topup", "success")]]
+          : []),
+        [btn("🧾 " + t.myOrders, "orders")],
+      ],
       { nav: backTo("acct", t.accountHub) },
     );
   }
@@ -708,34 +1575,78 @@ async function handle(
       return say(`⚠️ ${escHtml(t.topupUnavailable)}`, [], {
         nav: backTo("wallet", t.wallet),
       });
+    const min = Number(s.min_amount_wallet_topup);
+    if (a) {
+      const preset = integer(a, min, 1e12);
+      return methods({ amount: preset, method: "card", key });
+    }
+    const presets = TOPUP_PRESETS.filter((p) => p >= min);
+    const presetRows: Button[][] = [];
+    for (let i = 0; i < presets.length; i += 2) {
+      presetRows.push(
+        presets.slice(i, i + 2).map((amt) =>
+          btn(
+            `${amt.toLocaleString(u.lang)} ${t.toman}`,
+            "topup:" + amt,
+            "primary",
+          ),
+        ),
+      );
+    }
     return state(
       { action: "topup" },
-      `➕ <b>${escHtml(t.topup)}</b>\n${DIV}\n${escHtml(t.amount)}\n${escHtml(t.minimum)}: <b>${Number(s.min_amount_wallet_topup).toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
-      [],
+      [
+        `➕ <b>${escHtml(t.topup)}</b>`,
+        DIV,
+        escHtml(t.amount),
+        `${escHtml(t.minimum)}: <b>${min.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+      ].join("\n"),
+      presetRows,
       { nav: backTo("wallet", t.wallet) },
     );
   }
 
-  if (action === "renewHelp") return say(isFa
-    ? "برای دیدن سرویس‌های قابل تمدید، فرمان /renew را بدون شناسه بفرستید."
-    : "Send /renew without an ID to list renewable services.");
+  if (action === "renewHelp")
+    return say(
+      isFa
+        ? "برای دیدن سرویس‌های قابل تمدید، فرمان /renew را بدون شناسه بفرستید."
+        : "Send /renew without an ID to list renewable services.",
+    );
   if (action === "renewList") {
-    const services = await rows<{ id: string; name: string }>(e,
-      `SELECT s.id,p.name FROM subscriptions s JOIN plans p ON p.id=s.plan_id
+    const services = await rows<{ id: string; name: string; status: string }>(
+      e,
+      `SELECT s.id,p.name,s.status FROM subscriptions s JOIN plans p ON p.id=s.plan_id
         JOIN orders o ON o.id=s.order_id
         WHERE s.telegram_id=? AND s.status NOT IN ('deleted','processing')
-          AND p.trial=0 AND o.kind!='trial' ORDER BY s.created_at DESC LIMIT 35`, uid);
-    return say(services.length
-      ? (isFa ? "کدام سرویس را تمدید می‌کنید؟" : "Which service do you want to renew?")
-      : (isFa ? "سرویسی برای تمدید ندارید." : "You have no renewable services."),
-      services.map((service) => [btn(service.name + " · " + service.id, "renew:" + service.id)]),
-      { nav: backTo("services", t.services) });
+          AND p.trial=0 AND o.kind!='trial' ORDER BY s.created_at DESC LIMIT 35`,
+      uid,
+    );
+    return say(
+      services.length
+        ? `🔄 <b>${escHtml(t.renew)}</b>\n${DIV}\n${isFa ? "کدام سرویس را تمدید می‌کنید؟" : "Which service do you want to renew?"}`
+        : isFa
+          ? "سرویسی برای تمدید ندارید."
+          : "You have no renewable services.",
+      services.map((svc) => [
+        btn(
+          `${statusDot(svc.status)} ${svc.name} · ${svc.id}`,
+          "renew:" + svc.id,
+        ),
+      ]),
+      { nav: backTo("services", t.services) },
+    );
   }
 
   if (action === "unavailable") return unavailable();
   if (action === "support" || (action === "renew" && a)) {
     const menu = await subscriptionMenu(
-      e, u, s, t, action, a, admin && !!cb && action === "renew",
+      e,
+      u,
+      s,
+      t,
+      action,
+      a,
+      admin && !!cb && action === "renew",
     );
     if (!menu) return unavailable();
     return say(menu.text, menu.buttons, {
@@ -746,19 +1657,61 @@ async function handle(
 
   if (action === "services" || action === "inspect") {
     const person = action === "inspect" && admin ? integer(a) : uid;
-    const list = await rows<{ id: string; name: string; status: string }>(
-      e,
-      `SELECT s.id,p.name,s.status FROM subscriptions s JOIN plans p ON s.plan_id=p.id WHERE s.telegram_id=? AND s.status!='deleted' ORDER BY s.created_at DESC LIMIT 35`,
-      person,
-    );
+    const [list, pendingCount] = await Promise.all([
+      rows<{
+        id: string;
+        name: string;
+        status: string;
+        volume_gb: number;
+        duration_days: number;
+      }>(
+        e,
+        `SELECT s.id,p.name,s.status,p.volume_gb,p.duration_days
+           FROM subscriptions s JOIN plans p ON s.plan_id=p.id
+          WHERE s.telegram_id=? AND s.status!='deleted'
+          ORDER BY s.created_at DESC LIMIT 35`,
+        person,
+      ),
+      person === uid
+        ? one<{ n: number }>(
+            e,
+            "SELECT COUNT(*) AS n FROM orders WHERE telegram_id=? AND status IN ('pending','review','failed')",
+            uid,
+          )
+        : Promise.resolve(null),
+    ]);
+    const nameCounts = new Map<string, number>();
+    for (const x of list)
+      nameCounts.set(x.name, (nameCounts.get(x.name) || 0) + 1);
+    const extraButtons: Button[][] = [];
+    if (person === uid && pendingCount?.n) {
+      extraButtons.push([
+        btn(`⏳ ${t.pendingOrders} (${pendingCount.n})`, "orders", "primary"),
+      ]);
+    }
     return say(
       list.length
         ? `📦 <b>${escHtml(t.services)}</b>\n${DIV}\n${isFa ? "یکی از سرویس‌ها را برای مشاهده جزئیات انتخاب کنید:" : "Select a service to view details:"}`
         : `◌ ${escHtml(t.nothing)}`,
-      list.map((x) => [
-        btn(`${statusDot(x.status)} ${x.name} · ${t[x.status] || x.status}`, "service:" + x.id),
-      ]),
-      { nav: person !== uid ? backTo("usr:" + person) : backTo("acct", t.accountHub) },
+      [
+        ...extraButtons,
+        ...list.map((x) => {
+          const dup = (nameCounts.get(x.name) || 0) > 1;
+          const tag = dup ? ` #${x.id.slice(0, 4)}` : "";
+          return [
+            btn(
+              `${statusDot(x.status)} ${x.name}${tag} · ${t[x.status] || x.status}`,
+              "service:" + x.id,
+            ),
+          ];
+        }),
+      ],
+      {
+        nav:
+          person !== uid
+            ? backTo("usr:" + person)
+            : backTo("acct", t.accountHub),
+      },
     );
   }
 
@@ -766,36 +1719,69 @@ async function handle(
     check(portalPasswordEnabled(e), "missing", 404);
     if (action === "pairInfo") {
       const pair = await inspectPair(e, a, uid);
-      if (pair) return say(
-        isFa
-          ? `کد روی مرورگر: <code>${pair.display_code}</code>\nفقط اگر خودتان همین حالا در مرورگر درخواست دادید و کد یکی است، ورود را تأیید کنید.`
-          : `Browser code: <code>${pair.display_code}</code>\nApprove only if you started this login and the code matches.`,
-        [[btn(isFa ? "تأیید ورود" : "Approve sign-in", "pairOK:" + a, "success"), btn(isFa ? "رد درخواست" : "Decline", "pairNo:" + a, "danger")]],
-        { fresh: true, protect_content: true, inline: true },
-      );
+      if (pair)
+        return say(
+          isFa
+            ? `کد روی مرورگر: <code>${pair.display_code}</code>\nفقط اگر خودتان همین حالا در مرورگر درخواست دادید و کد یکی است، ورود را تأیید کنید.`
+            : `Browser code: <code>${pair.display_code}</code>\nApprove only if you started this login and the code matches.`,
+          [
+            [
+              btn(
+                isFa ? "تأیید ورود" : "Approve sign-in",
+                "pairOK:" + a,
+                "success",
+              ),
+              btn(isFa ? "رد درخواست" : "Decline", "pairNo:" + a, "danger"),
+            ],
+          ],
+          { fresh: true, protect_content: true, inline: true },
+        );
     } else if (action === "pairNo" && cb && (await cancelPair(e, a, uid))) {
       return say(isFa ? "درخواست ورود رد شد." : "Sign-in declined.");
     } else if (action === "pairOK" && cb && (await approvePair(e, a, uid))) {
-      return say(isFa ? "ورود تأیید شد. به مرورگر برگردید." : "Sign-in approved. Return to your browser.");
+      return say(
+        isFa
+          ? "ورود تأیید شد. به مرورگر برگردید."
+          : "Sign-in approved. Return to your browser.",
+      );
     }
-    return say(isFa
-      ? "درخواست برای این حساب نیست، منقضی شده یا قبلاً تأیید شده است."
-      : "This request is unavailable, expired, or already approved.");
+    return say(
+      isFa
+        ? "درخواست برای این حساب نیست، منقضی شده یا قبلاً تأیید شده است."
+        : "This request is unavailable, expired, or already approved.",
+    );
   }
 
-  if (action === "pw") return say(isFa
-    ? "ورود با رمز حذف شد. از «سرویس‌های من» آدرس پنل را باز کنید."
-    : "Password sign-in was removed. Open the portal from My Services.");
+  if (action === "pw")
+    return say(
+      isFa
+        ? "ورود با رمز حذف شد. از «سرویس‌های من» آدرس پنل را باز کنید."
+        : "Password sign-in was removed. Open the portal from My Services.",
+    );
 
-  if (action === "inq" || action === "service" || action === "mode") {
+  if (
+    action === "inq" ||
+    action === "service" ||
+    action === "svcref" ||
+    action === "mode" ||
+    action === "svclinks" ||
+    action === "svccut" ||
+    action === "svccutok" ||
+    action === "svctoggle" ||
+    action === "svchist" ||
+    action === "svcdns" ||
+    action === "userdel" ||
+    action === "userdelok"
+  ) {
     const sub = await service(e, a);
     check(sub.telegram_id === uid || admin, "auth");
     const manage = admin && sub.telegram_id !== uid;
-    if (action === "mode" && sub.trial)
-      return say(`⚠️ ${escHtml(t.trialNoRenew)}`, [], {
-        nav: backTo("service:" + a),
-      });
+
     if (action === "mode") {
+      if (sub.trial)
+        return say(`⚠️ ${escHtml(t.trialNoRenew)}`, [], {
+          nav: backTo("service:" + a),
+        });
       check(!manage, "auth");
       if (sub.status === "deleted" || sub.status === "processing")
         return unavailable();
@@ -806,113 +1792,291 @@ async function handle(
         key,
       });
     }
-    const ls = await links(e, a);
-    const values = await Promise.all(
-      ls.map(async (l) => ({
-        l,
-        stats: await usage(e, l).catch(() => undefined),
-      })),
-    );
-    const pooled = sub.quota_bytes !== null;
-    const limit = (bytes: number, unit: number) =>
-      bytes ? (bytes / unit).toFixed(2) : t.unlimited;
-    if (action === "inq") {
-      // Shopvpn-style 2-column inline inquiry table card
-      const kb: Button[][] = [];
-      for (const { l, stats: v } of values) {
-        if (!v) {
-          kb.push([btn("📡 " + l.kind, "noop"), btn("🔴 " + t.offline, "noop")]);
-          continue;
-        }
-        const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
-        const used = l.kind === "dn3-ui" && !pooled ? metered(l, v.down) : v.up + v.down;
-        const rem = v.total ? `${Math.max(0, (v.total - used) / unit).toFixed(2)} GB` : t.unlimited;
-        const exp =
-          v.expiry > 0
-            ? `${fmtDate(v.expiry - 1)} (${Math.max(0, Math.ceil((v.expiry - Date.now()) / DAY))} ${t.days})`
-            : v.expiry < 0
-              ? t.onHold
-              : l.kind === "dn3-ui" && l.duration_days
-                ? `${l.duration_days} ${t.days} (${t.afterIp})`
-                : t.unlimited;
-        kb.push(
-          [btn("⚡️ " + l.kind, "noop"), btn(`${statusDot(v.status)} ${t[v.status] || v.status}`, "noop")],
-          [btn("⬆️ " + t.upload, "noop"), btn(`${(v.up / unit).toFixed(2)} GB`, "noop")],
-          [btn("⬇️ " + t.downloadLabel, "noop"), btn(`${(v.down / unit).toFixed(2)} GB`, "noop")],
-          ...(!pooled
-            ? [
-                [btn("🔋 " + t.total, "noop"), btn(`${limit(v.total, unit)}${v.total ? " GB" : ""}`, "noop")],
-                [btn("🪫 " + t.remaining, "noop"), btn(rem, "noop")],
-              ]
-            : []),
-          [btn("📅 " + t.expires, "noop"), btn(exp, "noop")],
+
+    if (action === "service" || action === "svcref") {
+      return renderServiceCard(
+        a,
+        action === "svcref" ? `✅ ${escHtml(t.refreshed)}` : "",
+      );
+    }
+
+    if (action === "svclinks") {
+      const { uris, dnsEndpoints } = await fetchSubscriptionConfigs(e, sub.id);
+      const blocks: string[] = [];
+      const buttons: Button[][] = [];
+      if (uris.length) {
+        blocks.push(
+          `📋 <b>${escHtml(t.individualConfigs)} (${uris.length})</b>`,
         );
+        let acc = "";
+        for (const uri of uris) {
+          const line = `<code>${escHtml(uri)}</code>\n`;
+          if (acc.length + line.length > 3200) {
+            acc += "…";
+            break;
+          }
+          acc += line;
+        }
+        blocks.push(acc.trim());
       }
-      return say(`📋 <b>${escHtml(t.inquiry)}</b>`, kb, {
+      if (dnsEndpoints.length) {
+        blocks.push(`📡 <b>${escHtml(t.dnsEndpointsShort)}</b>`);
+        for (const ep of dnsEndpoints) {
+          for (const [proto, addr] of Object.entries(ep)) {
+            blocks.push(`• <b>${escHtml(proto)}</b>: <code>${escHtml(addr)}</code>`);
+            buttons.push([copyBtn(`📋 ${proto}`, addr)]);
+          }
+        }
+      }
+      if (!blocks.length) blocks.push(`⚠️ ${escHtml(t.noIndividualConfigs)}`);
+      else blocks.push("", `💡 ${escHtml(t.tapLinkToCopy)}`);
+      return say(blocks.join("\n"), buttons.slice(0, 8), {
+        inline: true,
         nav: backTo("service:" + a),
       });
     }
-    const lines = values.map(({ l, stats: v }) => {
-      if (!v) return `🔴 ${l.kind} · ${t.offline}`;
+
+    if (action === "svccut") {
+      check(!sub.trial && (manage || on(s, "svc_show_cut_access")), "disabled");
+      return say(
+        `🚫 <b>${escHtml(t.cutAccess)}</b>\n${DIV}\n⚠️ ${escHtml(t.cutAccessConfirm)}`,
+        [[btn("⚠️ " + t.cutAccess, "svccutok:" + a, "danger")]],
+        { inline: true, nav: backTo("service:" + a) },
+      );
+    }
+
+    if (action === "svccutok") {
+      check(!sub.trial && (manage || on(s, "svc_show_cut_access")), "disabled");
+      await revokeServiceAccess(e, a, String(uid));
+      return renderServiceCard(a, `✅ <b>${escHtml(t.cutAccessDone)}</b>`);
+    }
+
+    if (action === "svctoggle") {
+      check(!sub.trial && (manage || on(s, "svc_show_toggle")), "disabled");
+      const enable = b === "1";
+      await toggleServiceEnabled(e, a, enable, String(uid));
+      return renderServiceCard(
+        a,
+        enable
+          ? `🟢 <b>${escHtml(t.serviceEnabledMsg)}</b>`
+          : `🔴 <b>${escHtml(t.serviceDisabledMsg)}</b>`,
+      );
+    }
+
+    if (action === "svchist") {
+      const history = await rows<
+        Pick<
+          Order,
+          "id" | "kind" | "amount" | "method" | "status" | "snapshot" | "created_at"
+        >
+      >(
+        e,
+        `SELECT id,kind,amount,method,status,snapshot,created_at
+           FROM orders
+          WHERE subscription_id=? OR id=?
+          ORDER BY created_at DESC LIMIT 20`,
+        a,
+        a,
+      );
+      const lines = [
+        `📜 <b>${escHtml(t.serviceHistory)}</b>`,
+        `🆔 <code>${escHtml(a)}</code>`,
+        DIV,
+      ];
+      if (!history.length) {
+        lines.push(`◌ ${escHtml(t.noHistory)}`);
+      } else {
+        for (const h of history) {
+          let modeTag = "";
+          if (h.kind === "renew") {
+            try {
+              const snap = JSON.parse(h.snapshot) as Snapshot;
+              if (snap.mode) modeTag = ` (${t[snap.mode] || snap.mode})`;
+            } catch {
+              /* ignore */
+            }
+          }
+          lines.push(
+            `${statusDot(h.status)} <b>${escHtml(orderKindLabel(h.kind))}${escHtml(modeTag)}</b> · ${h.amount.toLocaleString(u.lang)} ${escHtml(t.toman)}`,
+            `   🗓 ${escHtml(fmtDate(h.created_at, true))} · ${escHtml(t[h.status] || h.status)}`,
+          );
+        }
+      }
+      return say(lines.join("\n"), [], {
+        inline: true,
+        nav: backTo("service:" + a),
+      });
+    }
+
+    if (action === "svcdns") {
+      check(!manage && on(s, "manual_ip"), "disabled");
+      const ls = await links(e, a);
+      const dnsLink = ls.find(
+        (x) => x.kind === "dn3-ui" && x.status !== "deleted",
+      );
+      check(dnsLink, "missing", 404);
+      return state(
+        { action: "manualip", value: String(dnsLink.id), subscription: a },
+        [
+          `📡 <b>${escHtml(t.manualIpBtn)}</b>`,
+          DIV,
+          ...(dnsLink.client_ip
+            ? [`🌐 ${escHtml(t.registered)}: <code>${escHtml(dnsLink.client_ip)}</code>`]
+            : []),
+          escHtml(t.manualIpPrompt),
+        ].join("\n"),
+        [],
+        { nav: backTo("service:" + a) },
+      );
+    }
+
+    if (action === "userdel") {
+      check(!manage && on(s, "svc_show_delete"), "disabled");
+      return say(
+        `🗑 <b>${escHtml(t.delete)}</b>\n${DIV}\n⚠️ ${escHtml(t.deleteServiceConfirm)}`,
+        [[btn("⚠️ " + t.delete, "userdelok:" + a, "danger")]],
+        { inline: true, nav: backTo("service:" + a) },
+      );
+    }
+
+    if (action === "userdelok") {
+      check(!manage && on(s, "svc_show_delete"), "disabled");
+      await removeService(e, a);
+      await audit(e, String(uid), "user-delete:" + a);
+      return say(
+        `✅ <b>${escHtml(t.serviceDeletedMsg)}</b>`,
+        [[btn("📦 " + t.services, "services", "primary")]],
+        { inline: true },
+      );
+    }
+
+    // action === "inq" — Shopvpn-style 2-column live inquiry card
+    const [ls, metaRow] = await Promise.all([
+      links(e, a),
+      one<{ name: string; created_at: number }>(
+        e,
+        "SELECT p.name,s.created_at FROM subscriptions s JOIN plans p ON p.id=s.plan_id WHERE s.id=?",
+        a,
+      ),
+    ]);
+    const vpnPanels = [
+      ...new Set(ls.filter((l) => l.kind === "3x-ui").map((l) => l.panel_id)),
+    ];
+    const [values, onlineMaps] = await Promise.all([
+      Promise.all(
+        ls.map(async (l) => ({
+          l,
+          stats: await usage(e, l).catch(() => undefined),
+        })),
+      ),
+      Promise.all(
+        vpnPanels.map(async (pid) => {
+          try {
+            const p = await provider(e, pid);
+            if (p.kind !== "3x-ui") return [pid, null] as const;
+            const list = await p.getOnlineClients();
+            return [pid, new Set(list || [])] as const;
+          } catch {
+            return [pid, null] as const;
+          }
+        }),
+      ),
+    ]);
+    const onlineByPanel = new Map(onlineMaps);
+    const pooled = sub.quota_bytes !== null;
+    const kb: Button[][] = [];
+    if (metaRow) {
+      kb.push([btn("🎫 " + t.plan, "noop"), btn(metaRow.name, "noop")]);
+      kb.push([
+        btn("🗓 " + t.purchaseDate, "noop"),
+        btn(fmtDate(metaRow.created_at), "noop"),
+      ]);
+    }
+    if (pooled) {
+      const q = sharedUsage(sub.quota_bytes!, values);
+      const qUsed = q.up + q.down;
+      const qTotal = q.total
+        ? formatBytesSmart(q.total, GiB, isFa)
+        : t.unlimited;
+      const qRem = q.total
+        ? formatBytesSmart(Math.max(0, q.total - qUsed), GiB, isFa)
+        : t.unlimited;
+      kb.push(
+        [btn("📊 " + t.sharedQuota, "noop"), btn(qTotal, "noop")],
+        [btn("📉 " + t.used, "noop"), btn(formatBytesSmart(qUsed, GiB, isFa), "noop")],
+        [btn("🪫 " + t.remaining, "noop"), btn(qRem, "noop")],
+      );
+    }
+    for (const { l, stats: v } of values) {
+      if (!v) {
+        kb.push([btn("📡 " + l.kind, "noop"), btn("🔴 " + t.offline, "noop")]);
+        continue;
+      }
       const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
       const used =
         l.kind === "dn3-ui" && !pooled ? metered(l, v.down) : v.up + v.down;
-      const expires =
+      const rem = v.total
+        ? formatBytesSmart(Math.max(0, v.total - used), unit, isFa)
+        : t.unlimited;
+      const exp =
         v.expiry > 0
-          ? fmtDate(v.expiry - 1)
+          ? `${fmtDate(v.expiry - 1)} (${Math.max(0, Math.ceil((v.expiry - Date.now()) / DAY))} ${t.days})`
           : v.expiry < 0
             ? t.onHold
             : l.kind === "dn3-ui" && l.duration_days
-              ? l.duration_days +
-                " " +
-                (l.duration_days === 1
-                  ? t.dayUnit
-                  : t.days.toLocaleLowerCase(u.lang)) +
-                " · " +
-                t.afterIp
+              ? `${l.duration_days} ${t.days} (${t.afterIp})`
               : t.unlimited;
-      const bar = !pooled && v.total ? `\n${progressBar(used, v.total)} ${Math.min(100, Math.round((used / v.total) * 100))}%` : "";
-      // Preserve exact summary format asserted by automated tests
-      return `${statusDot(v.status)} ${l.kind} · ${t[v.status] || v.status} · ${(used / unit).toFixed(2)}${pooled ? "" : " / " + limit(v.total, unit)} GB · ${expires}${bar}`;
-    });
-    if (sub.quota_bytes !== null) {
-      const q = sharedUsage(sub.quota_bytes, values);
-      const qUsed = q.up + q.down;
-      const qBar = q.total ? `\n${progressBar(qUsed, q.total)} ${Math.min(100, Math.round((qUsed / q.total) * 100))}%` : "";
-      lines.unshift(
-        `📊 <b>${escHtml(t.sharedQuota)}</b> · ${(qUsed / GiB).toFixed(2)} / ${limit(q.total, GiB)} GB${qBar}${q.status === "quotaExhausted" ? "\n⚠️ " + escHtml(t.quotaExhausted) : ""}`,
+      kb.push([
+        btn("⚡️ " + l.kind, "noop"),
+        btn(`${statusDot(v.status)} ${t[v.status] || v.status}`, "noop"),
+      ]);
+      if (l.kind === "3x-ui" && l.external_client_id) {
+        const onlineSet = onlineByPanel.get(l.panel_id);
+        const onlineText =
+          onlineSet === null || onlineSet === undefined
+            ? `❔ ${t.unknownStatus}`
+            : onlineSet.has(l.external_client_id)
+              ? `🟢 ${t.onlineNow}`
+              : `⚪️ ${t.offlineNow}`;
+        kb.push([btn("📡 " + t.liveConnection, "noop"), btn(onlineText, "noop")]);
+      }
+      if (l.kind === "dn3-ui") {
+        kb.push([
+          btn("🌐 " + t.registered, "noop"),
+          btn(l.client_ip || t.ipUnsetShort, "noop"),
+        ]);
+        if (l.ip_expires_at > 0) {
+          kb.push([
+            btn("⏱ " + t.ipLeaseEnds, "noop"),
+            btn(fmtDate(l.ip_expires_at, true), "noop"),
+          ]);
+        }
+      }
+      kb.push(
+        [btn("⬆️ " + t.upload, "noop"), btn(formatBytesSmart(v.up, unit, isFa), "noop")],
+        [
+          btn("⬇️ " + t.downloadLabel, "noop"),
+          btn(formatBytesSmart(v.down, unit, isFa), "noop"),
+        ],
+        ...(!pooled
+          ? [
+              [
+                btn("🔋 " + t.total, "noop"),
+                btn(
+                  v.total ? formatBytesSmart(v.total, unit, isFa) : t.unlimited,
+                  "noop",
+                ),
+              ],
+              [btn("🪫 " + t.remaining, "noop"), btn(rem, "noop")],
+            ]
+          : []),
+        [btn("📅 " + t.expires, "noop"), btn(exp, "noop")],
       );
     }
-    const { raw: url, page: originalPortalUrl } = subscriptionUrls(e, sub.sub_token);
-    const access = !manage && sub.status !== "processing" ? await shortPortal(e, sub.id) : null;
-    const portalUrl = access?.url || originalPortalUrl;
-    const plan = await one<{ name: string }>(
-      e,
-      "SELECT name FROM plans WHERE id=?",
-      sub.plan_id,
-    );
-    const body = [
-      `${statusDot(sub.status)} <b>${escHtml(plan?.name || t.services)}</b>`,
-      `<blockquote>${lines.join("\n")}</blockquote>`,
-      `🔗 <code>${escHtml(url)}</code>`,
-    ].join("\n");
-    const buttons: Button[][] = [
-      [
-        urlBtn("🌐 " + t.subscription, portalUrl, "primary"),
-        ...(sub.trial ? [] : [btn("🔄 " + t.renew, "renew:" + a, "success")]),
-      ],
-      [
-        copyBtn(isFa ? "کپی لینک اتصال VPN" : "Copy VPN import URL", url),
-        btn("🔍 " + t.inquiry, "inq:" + a),
-      ],
-      ...(ls.some((x) => x.kind === "dn3-ui")
-        ? [[urlBtn("📡 " + t.activate, portalUrl, "success")]]
-        : []),
-      ...(access ? [[copyBtn(isFa ? "کپی آدرس کوتاه پنل" : "Copy short portal address", access.url)]] : []),
-      ...(manage ? [[btn("🗑 " + t.delete, "askdel:" + a, "danger")]] : []),
-    ];
-    return say(body, buttons, {
-      nav: backTo(manage ? "inspect:" + sub.telegram_id : "services", t.services),
+    kb.push([btn("♻️ " + t.refresh, "inq:" + a)]);
+    return say(`📋 <b>${escHtml(t.inquiry)}</b>`, kb, {
+      inline: true,
+      nav: backTo("service:" + a),
     });
   }
 
@@ -922,7 +2086,8 @@ async function handle(
     await setTicketStatus(e, tid, next, admin ? undefined : uid);
     return say(
       `✅ <b>${escHtml(next === "closed" ? t.closed : t.reopened)}</b> · <code>#${tid}</code>`,
-      [[btn("📂 #" + tid, (admin ? "aticket:" : "ticket:") + tid)]],
+      [[btn("📂 #" + tid, (admin ? "aticket:" : "ticket:") + tid, "primary")]],
+      { nav: backTo(admin ? "adm:tickets" : "support") },
     );
   }
 
@@ -934,9 +2099,9 @@ async function handle(
     if (subscription && !(await subscriptionSummary(e, uid, subscription)))
       return unavailable();
     const row = tid
-      ? await one<{ status: string; telegram_id: number }>(
+      ? await one<{ status: string; telegram_id: number; created_at: number }>(
           e,
-          "SELECT status,telegram_id FROM tickets WHERE id=?",
+          "SELECT status,telegram_id,created_at FROM tickets WHERE id=?",
           tid,
         )
       : null;
@@ -947,14 +2112,20 @@ async function handle(
       ? [
           `🎫 <b>${escHtml(t.tickets)} #${tid}</b> · ${statusDot(row?.status || "open")} ${escHtml(t[row?.status || "open"])}`,
           ...(isAdminView && row ? [`👤 <code>${row.telegram_id}</code>`] : []),
+          ...(row?.created_at ? [`🗓 ${escHtml(fmtDate(row.created_at, true))}`] : []),
           DIV,
-          ...thread.map((x) =>
-            `${x.admin ? "🛠 <b>" + escHtml(t.supportReply) + ":</b>" : "👤 <b>" + escHtml(isAdminView ? t.user : t.youLabel) + ":</b>"} ${escHtml(x.body)}`,
+          ...thread.map(
+            (x) =>
+              `${x.admin ? "🛠 <b>" + escHtml(t.supportReply) + ":</b>" : "👤 <b>" + escHtml(isAdminView ? t.user : t.youLabel) + ":</b>"} ${escHtml(x.body)}`,
           ),
         ]
       : [
           `🎫 <b>${escHtml(t.newTicket)}</b>`,
-          ...(subscription ? [`🆔 ${escHtml(t.subscriptionId)}: <code>${escHtml(subscription)}</code>`] : []),
+          ...(subscription
+            ? [
+                `🆔 ${escHtml(t.subscriptionId)}: <code>${escHtml(subscription)}</code>`,
+              ]
+            : []),
         ];
     const extraBtns: Button[][] = tid
       ? [
@@ -971,43 +2142,98 @@ async function handle(
       });
     }
     return state(
-      { action: isAdminView ? "reply" : "ticket", value: String(tid), subscription },
+      {
+        action: isAdminView ? "reply" : "ticket",
+        value: String(tid),
+        subscription,
+      },
       lines.join("\n") + `\n\n✍️ ${escHtml(t.message)}:`,
       extraBtns,
-      { nav: backTo(isAdminView ? "adm:tickets" : subscription ? "support:" + subscription : "support") },
+      {
+        nav: backTo(
+          isAdminView
+            ? "adm:tickets"
+            : subscription
+              ? "support:" + subscription
+              : "support",
+        ),
+      },
     );
   }
 
   check(admin, "auth");
 
   if (action === "admin") {
-    const counts = await required<{ review: number; failed: number; tickets: number }>(
+    const todayStart = tehranDayStart(Date.now());
+    const counts = await required<{
+      review: number;
+      failed: number;
+      tickets: number;
+      users: number;
+      subs: number;
+      offline: number;
+      revenueToday: number;
+    }>(
       e,
       `SELECT
         (SELECT COUNT(*) FROM orders WHERE status='review') AS review,
         (SELECT COUNT(*) FROM orders WHERE status='failed') AS failed,
-        (SELECT COUNT(*) FROM tickets WHERE status='open') AS tickets`,
+        (SELECT COUNT(*) FROM tickets WHERE status='open') AS tickets,
+        (SELECT COUNT(*) FROM users) AS users,
+        (SELECT COUNT(*) FROM subscriptions WHERE status IN ('active','pending_ip')) AS subs,
+        (SELECT COUNT(*) FROM panels WHERE enabled=1 AND health='offline') AS offline,
+        (SELECT COALESCE(SUM(amount),0) FROM orders WHERE status IN ('paid','processing','fulfilled') AND created_at>=?) AS revenueToday`,
+      todayStart,
     );
     const badge = (n: number) => (n ? ` (${n})` : "");
     return say(
-      `⚙️ <b>${escHtml(t.admin)}</b>\n${DIV}\n` +
-        `🔔 ${escHtml(t.pendingReview)}: <b>${counts.review}</b> · ${escHtml(t.failedOrders)}: <b>${counts.failed}</b> · ${escHtml(t.openTickets)}: <b>${counts.tickets}</b>`,
+      [
+        `⚙️ <b>${escHtml(t.admin)}</b>`,
+        DIV,
+        `💰 ${escHtml(t.revenueToday)}: <b>${counts.revenueToday.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+        `👥 ${escHtml(t.users)}: <b>${counts.users}</b> · 📦 ${escHtml(t.activeSubs)}: <b>${counts.subs}</b>`,
+        `🔔 ${escHtml(t.pendingReview)}: <b>${counts.review}</b> · ${escHtml(t.failedOrders)}: <b>${counts.failed}</b> · ${escHtml(t.openTickets)}: <b>${counts.tickets}</b>` +
+          (counts.offline
+            ? `\n🔴 ${escHtml(t.offlinePanels)}: <b>${counts.offline}</b>`
+            : ""),
+      ].join("\n"),
       [
         adminWeb,
         [btn("━━ " + t.salesGroup + " ━━", "noop")],
         [
-          btn(`📦 ${t.orders}${badge(counts.review + counts.failed)}`, "adm:orders", counts.review ? "primary" : undefined),
-          btn(`🎫 ${t.tickets}${badge(counts.tickets)}`, "adm:tickets", counts.tickets ? "primary" : undefined),
+          btn(
+            `📦 ${t.orders}${badge(counts.review + counts.failed)}`,
+            "adm:orders",
+            counts.review ? "primary" : undefined,
+          ),
+          btn(
+            `🎫 ${t.tickets}${badge(counts.tickets)}`,
+            "adm:tickets",
+            counts.tickets ? "primary" : undefined,
+          ),
         ],
         [btn("━━ " + t.catalogGroup + " ━━", "noop")],
         [
-          btn("🖥 " + t.panels, "adm:panels"),
+          btn(
+            `🖥 ${t.panels}${badge(counts.offline)}`,
+            "adm:panels",
+            counts.offline ? "danger" : undefined,
+          ),
           btn("📂 " + t.categories, "adm:categories"),
         ],
-        [btn("👥 " + t.users, "adm:users"), btn("📣 " + t.broadcast, "adm:broadcast")],
+        [
+          btn("👥 " + t.users, "adm:users"),
+          btn("📣 " + t.broadcast, "adm:broadcast"),
+        ],
         [btn("━━ " + t.systemGroup + " ━━", "noop")],
-        [btn("⚙️ " + t.settings, "adm:settings"), btn("🌐 " + t.languages, "adm:languages")],
-        [btn("💾 " + t.backup, "adm:backup"), btn("♻️ " + t.restore, "adm:restore", "danger")],
+        [
+          btn("⚙️ " + t.settings, "adm:settings"),
+          btn("🌐 " + t.languages, "adm:languages"),
+        ],
+        [
+          btn("💾 " + t.backup, "adm:backup"),
+          btn("♻️ " + t.restore, "adm:restore", "danger"),
+        ],
       ],
     );
   }
@@ -1019,6 +2245,13 @@ async function handle(
         schema.map((x, i) => [btn("📁 " + t[x.section], "sec:" + i)]),
         { nav: backTo("admin", t.admin) },
       );
+    if (a === "usrsearch")
+      return state(
+        { action: "usrsearch" },
+        `🔍 <b>${escHtml(t.searchUser)}</b>\n${DIV}\n${escHtml(t.searchUserPrompt)}`,
+        [],
+        { nav: backTo("adm:users", t.users) },
+      );
     if (a === "users") {
       const users = await rows<User>(
         e,
@@ -1027,6 +2260,7 @@ async function handle(
       return say(
         `👥 <b>${escHtml(t.users)}</b>`,
         [
+          [btn("🔍 " + t.searchUser, "adm:usrsearch", "primary")],
           adminWeb,
           ...users.map((x) => [
             btn(
@@ -1041,7 +2275,9 @@ async function handle(
     if (a === "orders") {
       const pending = await rows<Order>(
         e,
-        "SELECT * FROM orders WHERE status IN ('review','failed') ORDER BY updated_at DESC LIMIT 15",
+        `SELECT * FROM orders
+          WHERE status IN ('review','failed','pending') AND archived_at IS NULL
+          ORDER BY CASE status WHEN 'review' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END, updated_at DESC LIMIT 15`,
       );
       return say(
         pending.length
@@ -1051,7 +2287,7 @@ async function handle(
           adminWeb,
           ...pending.map((o) => [
             btn(
-              `${statusDot(o.status)} ${o.id} · ${o.amount.toLocaleString(u.lang)}`,
+              `${statusDot(o.status)} ${o.id} · ${o.amount.toLocaleString(u.lang)} · ${t[o.status] || o.status}`,
               "review:" + o.id,
             ),
           ]),
@@ -1067,20 +2303,66 @@ async function handle(
       return say(
         `🎫 <b>${escHtml(t.tickets)}</b>`,
         list.map((x) => [
-          btn(`${statusDot(x.status)} #${x.id} · ${t[x.status]}`, "aticket:" + x.id),
+          btn(
+            `${statusDot(x.status)} #${x.id} · ${t[x.status]}`,
+            "aticket:" + x.id,
+          ),
         ]),
         { nav: backTo("admin", t.admin) },
       );
     }
     if (a === "broadcast")
-      return state({ action: "broadcast" }, `📣 <b>${escHtml(t.broadcast)}</b>\n${escHtml(t.enter)}`, [], {
-        nav: backTo("admin", t.admin),
-      });
+      return state(
+        { action: "broadcast" },
+        `📣 <b>${escHtml(t.broadcast)}</b>\n${DIV}\n${escHtml(t.enter)}`,
+        [],
+        { nav: backTo("admin", t.admin) },
+      );
     if (a === "categories")
-      return state({ action: "category" }, `📂 <b>${escHtml(t.categories)}</b>\n${escHtml(t.name)}`, [adminWeb], {
-        nav: backTo("admin", t.admin),
-      });
-    if (a === "panels" || a === "backup" || a === "restore") {
+      return state(
+        { action: "category" },
+        `📂 <b>${escHtml(t.categories)}</b>\n${escHtml(t.name)}`,
+        [adminWeb],
+        { nav: backTo("admin", t.admin) },
+      );
+    if (a === "backup") {
+      const [list, status] = await Promise.all([
+        rows<Item & { kind: string; enabled: number }>(
+          e,
+          "SELECT id,name,kind,enabled FROM panels LIMIT 25",
+        ),
+        lastBackupStatus(e),
+      ]);
+      const statusLines = [
+        `💾 <b>${escHtml(t.backups)}</b>`,
+        DIV,
+        `⏱ ${escHtml(t.backupEveryHours)}: <b>${on(s, "backup_enabled") ? `${escHtml(s.backup_interval_hours)} ${escHtml(t.hours)}` : escHtml(t.disabled)}</b>`,
+        ...(s.backup_secondary_chat_id
+          ? [`📨 ${escHtml(t["setting.backup_secondary_chat_id"])}: <code>${escHtml(s.backup_secondary_chat_id)}</code>`]
+          : []),
+        ...(status
+          ? [
+              `${status.ok ? "🟢" : "🔴"} ${escHtml(t.backupLastRun)}: ${escHtml(fmtDate(status.at, true))} (#${status.panel})`,
+            ]
+          : []),
+      ];
+      return say(
+        statusLines.join("\n"),
+        [
+          [
+            btn("🗄 " + t.store, "backup:0", "primary"),
+            btn("📦 " + t.backupAll, "backupall", "success"),
+          ],
+          [btn("⏱ " + t.backupSchedule, "bkpint")],
+          ...list.map((x) => [
+            btn(`🖥 ${x.name} (${x.kind})`, "backup:" + x.id),
+          ]),
+          adminWeb,
+        ],
+        { nav: backTo("admin", t.admin) },
+      );
+    }
+    if (a === "panels" || a === "restore") {
       const list = await rows<Item & { health?: string; enabled?: number }>(
         e,
         "SELECT id,name,health,enabled FROM panels LIMIT 25",
@@ -1089,11 +2371,13 @@ async function handle(
         `<b>${escHtml(t[a])}</b>`,
         [
           adminWeb,
-          ...(a !== "panels" ? [[btn("🗄 " + t.store, a + ":0", "primary")]] : []),
+          ...(a === "restore"
+            ? [[btn("🗄 " + t.store, "restore:0", "primary")]]
+            : []),
           ...list.map((x) => [
             btn(
               `${a === "panels" ? (x.enabled ? statusDot(x.health || "pending") : "⚪️") + " " : "🖥 "}${x.name}`,
-              (a === "panels" ? "test" : a) + ":" + x.id,
+              (a === "panels" ? "test" : "restore") + ":" + x.id,
             ),
           ]),
         ],
@@ -1105,58 +2389,187 @@ async function handle(
     });
   }
 
+  if (action === "bkpint") {
+    const enabled = on(s, "backup_enabled");
+    const cur = s.backup_interval_hours || "24";
+    return say(
+      [
+        `⏱ <b>${escHtml(t.backupSchedule)}</b>`,
+        DIV,
+        `${enabled ? "🟢" : "🔴"} ${escHtml(t["setting.backup_enabled"])}: <b>${escHtml(enabled ? t.enabled : t.disabled)}</b>`,
+        `⏱ ${escHtml(t.backupEveryHours)}: <b>${escHtml(cur)} ${escHtml(t.hours)}</b>`,
+      ].join("\n"),
+      [
+        [
+          btn(
+            (enabled ? "🔴 " + t.disable : "🟢 " + t.enable) +
+              " · " +
+              t["setting.backup_enabled"],
+            "bkpset:toggle",
+            enabled ? "danger" : "success",
+          ),
+        ],
+        [
+          btn((cur === "6" ? "✅ " : "") + "6 " + t.hours, "bkpset:6"),
+          btn((cur === "12" ? "✅ " : "") + "12 " + t.hours, "bkpset:12"),
+        ],
+        [
+          btn((cur === "24" ? "✅ " : "") + "24 " + t.hours, "bkpset:24"),
+          btn((cur === "48" ? "✅ " : "") + "48 " + t.hours, "bkpset:48"),
+        ],
+      ],
+      { nav: backTo("adm:backup", t.backup) },
+    );
+  }
+
+  if (action === "bkpset") {
+    if (a === "toggle") {
+      await adminWrite(e, "settings", {
+        backup_enabled: !on(s, "backup_enabled"),
+      });
+    } else {
+      const h = integer(a, 1, 720);
+      await adminWrite(e, "settings", {
+        backup_enabled: true,
+        backup_interval_hours: h,
+      });
+    }
+    await audit(e, String(uid), "backup-schedule");
+    return say(`✅ <b>${escHtml(t.saved)}</b>`, [], {
+      nav: backTo("adm:backup", t.backup),
+    });
+  }
+
+  if (action === "bcastok") {
+    const active = await readState();
+    check(active?.st.action === "broadcast_confirm" && active.st.value, "timeout");
+    await consumeState(active.count);
+    return perform("broadcast", { body: active.st.value }, "admin", t.admin);
+  }
+
   if (action === "review") {
     const o = await getOrder(e, a);
+    const [buyer, planRow, stats] = await Promise.all([
+      one<User>(e, "SELECT * FROM users WHERE telegram_id=?", o.telegram_id),
+      o.plan_id
+        ? one<{ name: string }>(
+            e,
+            "SELECT name FROM plans WHERE id=?",
+            o.plan_id,
+          )
+        : Promise.resolve(null),
+      one<{ subs: number; orders: number }>(
+        e,
+        `SELECT
+          (SELECT COUNT(*) FROM subscriptions WHERE telegram_id=? AND status IN ('active','pending_ip')) AS subs,
+          (SELECT COUNT(*) FROM orders WHERE telegram_id=? AND status='fulfilled') AS orders`,
+        o.telegram_id,
+        o.telegram_id,
+      ),
+    ]);
     const caption = [
       `${statusDot(o.status)} <b>${escHtml(t.order)}</b> · <code>${escHtml(o.id)}</code>`,
       DIV,
-      `👤 <code>${o.telegram_id}</code>`,
-      `💰 <b>${o.amount.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
+      `📌 ${escHtml(t.kind)}: <b>${escHtml(orderKindLabel(o.kind))}</b>${planRow ? " · " + escHtml(planRow.name) : ""}`,
+      `👤 ${buyer ? escHtml(buyer.name) + " · " : ""}<code>${o.telegram_id}</code>`,
+      ...(buyer
+        ? [
+            `👛 ${escHtml(t.balance)}: <b>${buyer.balance.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>` +
+              (stats
+                ? ` · 📦 ${stats.subs} · 🧾 ${stats.orders}`
+                : ""),
+          ]
+        : []),
+      `💰 <b>${o.amount.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>` +
+        (o.discount ? ` · 🎟 <code>${escHtml(o.discount)}</code>` : ""),
+      `🗓 ${escHtml(fmtDate(o.created_at, true))}`,
       ...(o.receipt ? ["", escHtml(o.receipt)] : []),
     ].join("\n");
     const buttons: Button[][] =
       o.status === "failed"
         ? [[btn("🔄 " + t.retry, "retry:" + a, "primary")]]
-        : [
-            [
-              btn("✅ " + t.approve, "approve:" + a, "success"),
-              btn("❌ " + t.reject, "reject:" + a, "danger"),
-            ],
-            [
-              btn("👤 " + t.user, "usr:" + o.telegram_id),
-              btn("🚫 " + t.ban, "ban:" + o.telegram_id + ":1", "danger"),
-            ],
-          ];
+        : o.status === "pending" && o.method === "card"
+          ? [
+              [btn("❌ " + t.orderCancel, "acancel:" + a, "danger")],
+              [btn("👤 " + t.user, "usr:" + o.telegram_id)],
+            ]
+          : [
+              [
+                btn("✅ " + t.approve, "approve:" + a, "success"),
+                btn("❌ " + t.reject, "reject:" + a, "danger"),
+              ],
+              [
+                btn("👤 " + t.user, "usr:" + o.telegram_id),
+                btn("🚫 " + t.ban, "ban:" + o.telegram_id + ":1", "danger"),
+              ],
+            ];
+    buttons.push(backTo("adm:orders", t.orders));
     return send(e, uid, caption, buttons, o.photo, { parse_mode: "HTML" });
   }
 
-  if (action === "approve" || action === "reject" || action === "retry")
-    return perform(action, { id: a });
+  if (action === "acancel")
+    return perform("order_cancel", { id: a }, "adm:orders", t.orders);
 
-  if (action === "sec")
-    return say(
-      `⚙️ <b>${escHtml(t.settings)}</b>`,
-      schema[integer(a, 0)].fields
-        .filter((f) => f.type !== "secret")
-        .map((f) => [
-          btn(
-            `${f.type === "boolean" ? (on(s, f.key) ? "🟢 " : "🔴 ") : "✏️ "}${t["setting." + f.key]}`,
-            "set:" + fields.indexOf(f),
-          ),
-        ]),
-      { nav: backTo("adm:settings", t.settings) },
+  if (action === "approve" || action === "reject" || action === "retry")
+    return perform(action, { id: a }, "adm:orders", t.orders);
+
+  if (action === "sec") return renderSection(integer(a, 0));
+
+  if (action === "setval") {
+    const idx = integer(a, 0);
+    const f = fields[idx];
+    check(f && f.type !== "secret");
+    const allowed =
+      f.key === "main_menu_columns"
+        ? ["1", "2"]
+        : SELECT_CHOICES[f.type];
+    check(allowed && allowed.includes(b));
+    await adminWrite(e, "settings", {
+      [f.key]: f.key === "main_menu_columns" ? Number(b) : b,
+    });
+    await audit(e, String(uid), "settings");
+    const fresh = await settings(e, true);
+    Object.assign(s, fresh);
+    const secIdx = schema.findIndex((sec) =>
+      sec.fields.some((x) => x.key === f.key),
     );
+    return renderSection(secIdx >= 0 ? secIdx : 0, `✅ <b>${escHtml(t.saved)}</b>`);
+  }
 
   if (action === "set") {
-    const f = fields[integer(a, 0)];
+    const idx = integer(a, 0);
+    const f = fields[idx];
     check(f && f.type !== "secret");
-    if (f.type === "boolean")
-      return perform("settings", { [f.key]: !on(s, f.key) });
+    const secIdx = schema.findIndex((sec) =>
+      sec.fields.some((x) => x.key === f.key),
+    );
+    if (f.type === "boolean") {
+      await adminWrite(e, "settings", { [f.key]: !on(s, f.key) });
+      await audit(e, String(uid), "settings");
+      const fresh = await settings(e, true);
+      Object.assign(s, fresh);
+      return renderSection(secIdx >= 0 ? secIdx : 0, `✅ <b>${escHtml(t.saved)}</b>`);
+    }
+    const choices =
+      f.key === "main_menu_columns" ? ["1", "2"] : SELECT_CHOICES[f.type];
+    if (choices) {
+      return say(
+        `⚙️ <b>${escHtml(t["setting." + f.key])}</b>\n${DIV}\n<code>${escHtml(s[f.key] || "—")}</code>`,
+        choices.map((opt) => [
+          btn(
+            `${s[f.key] === opt ? "✅ " : ""}${t[opt] || opt}`,
+            `setval:${idx}:${opt}`,
+            s[f.key] === opt ? "primary" : undefined,
+          ),
+        ]),
+        { nav: backTo(secIdx >= 0 ? "sec:" + secIdx : "adm:settings", t.back) },
+      );
+    }
     return state(
       { action: "setting", value: f.key },
       `✏️ <b>${escHtml(t["setting." + f.key])}</b>\n<code>${escHtml(s[f.key] || "—")}</code>\n${escHtml(t.enter)}`,
       [],
-      { nav: backTo("adm:settings", t.settings) },
+      { nav: backTo(secIdx >= 0 ? "sec:" + secIdx : "adm:settings", t.settings) },
     );
   }
 
@@ -1209,24 +2622,52 @@ async function handle(
     );
   }
 
-  if (action === "ban") return perform("ban", { telegram_id: a, banned: +b });
+  if (action === "ban")
+    return perform("ban", { telegram_id: a, banned: +b }, "usr:" + a, t.user);
   if (action === "adjust")
-    return state({ action: "adjust", value: a }, `💰 <b>${escHtml(t.adjust)}</b>`, [], {
-      nav: backTo("usr:" + a),
-    });
+    return state(
+      { action: "adjust", value: a },
+      `💰 <b>${escHtml(t.adjust)}</b>`,
+      [],
+      { nav: backTo("usr:" + a) },
+    );
   if (action === "msg")
-    return state({ action: "msg", value: a }, `✉️ <b>${escHtml(t.directMessage)}</b>\n${escHtml(t.enter)}`, [], {
-      nav: backTo("usr:" + a),
-    });
-  if (action === "ar") return perform("renew", { id: a, mode: b, key });
+    return state(
+      { action: "msg", value: a },
+      `✉️ <b>${escHtml(t.directMessage)}</b>\n${escHtml(t.enter)}`,
+      [],
+      { nav: backTo("usr:" + a) },
+    );
+  if (action === "ar")
+    return perform("renew", { id: a, mode: b, key }, "service:" + a, t.services);
   if (action === "askdel")
-    return say(`⚠️ <b>${escHtml(t.confirm)}</b>`, [[btn("🗑 " + t.delete, "delete:" + a, "danger")]], {
-      nav: backTo("service:" + a),
-    });
+    return say(
+      `⚠️ <b>${escHtml(t.confirm)}</b>`,
+      [[btn("🗑 " + t.delete, "delete:" + a, "danger")]],
+      { nav: backTo("service:" + a) },
+    );
   if (action === "delete") return perform("delete", { id: a });
+  if (action === "backupall") {
+    const results = await backupAll(e);
+    await audit(e, String(uid), "backup-all");
+    return say(
+      [
+        `💾 <b>${escHtml(t.backupAll)}</b>`,
+        DIV,
+        ...results.map(
+          (r) =>
+            `${r.ok ? "✅" : "❌"} ${escHtml(r.id === 0 ? t.store : r.name)}`,
+        ),
+      ].join("\n"),
+      [],
+      { nav: backTo("adm:backup", t.backup) },
+    );
+  }
   if (action === "backup") {
     await sendBackup(e, integer(a || 0, 0));
-    return say(`✅ <b>${escHtml(t.saved)}</b>`, [], { nav: backTo("adm:backup", t.backup) });
+    return say(`✅ <b>${escHtml(t.saved)}</b>`, [], {
+      nav: backTo("adm:backup", t.backup),
+    });
   }
   if (action === "restore") {
     check(e.OWNER_ID === String(uid), "auth");
@@ -1236,6 +2677,21 @@ async function handle(
       [],
       { nav: backTo("adm:restore", t.restore) },
     );
+  }
+  if (action === "restoreok") {
+    check(e.OWNER_ID === String(uid), "auth");
+    const active = await readState();
+    check(
+      active?.st.action === "restore_confirm" &&
+        active.st.value === (a || "0") &&
+        active.st.extra,
+      "timeout",
+    );
+    await consumeState(active.count);
+    const panelId = integer(active.st.value, 0);
+    await restoreTelegram(e, panelId, active.st.extra, panelId === 0);
+    await audit(e, String(uid), "restore:" + panelId);
+    return say(`✅ <b>${escHtml(t.saved)}</b>`, [backTo("admin", t.admin)]);
   }
   return say(`⚠️ ${escHtml(t.invalid)}`);
 }

@@ -43,6 +43,7 @@ const sections: Record<string, Field[]> = {
     ["force_join_enabled", "Require channel membership", "عضویت اجباری", false],
     ["miniapp_enabled", "Mini App", "مینی‌اپ", true],
     ["miniapp_theme", "Mini App theme", "پوستهٔ مینی‌اپ", "clean-light", "mini_theme"],
+    ["main_menu_inline_enabled", "Inline main menu", "منوی شیشه‌ای اصلی", true],
     ["main_menu_columns", "Bot menu columns (1 or 2)", "تعداد ستون منوی ربات (۱ یا ۲)", 2],
     ["buy_product_layout", "Product row layout", "چیدمان دکمهٔ طرح‌ها", "classic", "buy_layout"],
     ["terms_enabled", "Show terms in Mini App", "نمایش قوانین در مینی‌اپ", false],
@@ -54,6 +55,9 @@ const sections: Record<string, Field[]> = {
     ["wallet_enabled", "Wallet", "کیف پول", true],
     ["test_enabled", "One free trial", "یک تست رایگان", false],
     ["support_ticket_new_enabled", "New support tickets", "تیکت جدید", true],
+    ["svc_show_cut_access", "Allow revoke & new link", "دکمهٔ قطع دسترسی و لینک جدید", true],
+    ["svc_show_toggle", "Allow pause/resume service", "دکمهٔ فعال/غیرفعال کردن سرویس", true],
+    ["svc_show_delete", "Allow customer service delete", "دکمهٔ حذف سرویس توسط کاربر", false],
   ],
   delivery: [
     ["delivery_style", "Delivery message style", "سبک پیام تحویل", "classic", "delivery_style"],
@@ -74,6 +78,7 @@ const sections: Record<string, Field[]> = {
   payment: [
     ["card_to_card_enabled", "Card transfer", "کارت به کارت", true],
     ["c2c_message_style", "Card message style", "سبک پیام کارت‌به‌کارت", "pretty", "c2c_style"],
+    ["c2c_copy_buttons", "Show copy buttons on card", "دکمه‌های کپی در پیام کارت", true],
     ["c2c_show_bank", "Show bank name", "نمایش نام بانک", true],
     ["c2c_copy_holder", "Show copy holder button", "دکمهٔ کپی نام صاحب کارت", false],
     ["c2c_protect_card", "Protect card message", "محافظت از پیام شماره کارت", false],
@@ -119,12 +124,56 @@ const sections: Record<string, Field[]> = {
       "فاصله پشتیبان‌گیری به ساعت",
       24,
     ],
+    [
+      "backup_secondary_chat_id",
+      "Secondary backup chat ID",
+      "شناسهٔ چت دوم پشتیبان",
+      "",
+    ],
+    [
+      "backup_topic_id",
+      "Backup group topic ID",
+      "شناسهٔ تاپیک پشتیبان در گروه",
+      "",
+    ],
     ["renewal_reminder_enabled", "Expiry reminder", "هشدار انقضا", true],
     ["renewal_reminder_days_before", "Days before expiry", "روز تا انقضا", 3],
+    ["volume_reminder_enabled", "Low-volume reminder", "هشدار اتمام حجم", true],
+    [
+      "volume_reminder_percent",
+      "Volume reminder threshold (%)",
+      "درصد مصرف برای هشدار حجم",
+      85,
+    ],
     ["expired_delete_days", "Cleanup delay (days)", "تأخیر حذف به روز", 7],
     ["panel_health_enabled", "Panel health checks", "بررسی سلامت پنل", true],
     ["ai_enabled", "Workers AI translations", "ترجمه با Workers AI", false],
   ],
+};
+export const SELECT_CHOICES: Record<string, string[]> = {
+  theme: ["auto", "dark", "light"],
+  mini_theme: [
+    "clean-light",
+    "synthwave",
+    "neon-mint",
+    "royal-violet",
+    "blood-moon",
+    "aurora-ice",
+    "auto",
+  ],
+  buy_layout: ["classic", "split"],
+  delivery_style: [
+    "classic",
+    "status",
+    "compact",
+    "usage",
+    "detailed",
+    "link_only",
+  ],
+  c2c_style: ["pretty", "classic"],
+  dsub_style: ["minimal", "modern", "glass", "cyberpunk", "classic"],
+  dsub_cards: ["rounded", "soft", "sharp"],
+  dsub_density: ["comfortable", "compact"],
 };
 export const schema = Object.entries(sections).map(([section, list]) => ({
   section,
@@ -215,6 +264,10 @@ export async function saveSettings(e: Env, values: Record<string, unknown>) {
     if (f.type === "dsub_density")
       check(["comfortable", "compact"].includes(v));
     if (k === "main_menu_columns") check(["1", "2"].includes(v));
+    if (k === "volume_reminder_percent")
+      check(Number(v) >= 1 && Number(v) <= 99);
+    if (k === "backup_secondary_chat_id" && v) check(/^-?\d{5,20}$/.test(v));
+    if (k === "backup_topic_id" && v) check(/^\d{1,12}$/.test(v));
     if (f.type === "url" && v) v = https(v);
     if (k === "force_join_channel" && v) check(/^@[a-zA-Z0-9_]{4,32}$/.test(v));
     if (f.type === "secret") {

@@ -23,6 +23,7 @@ const customerCommands = {
   start: ["home", "شروع و منوی اصلی", "Start & main menu"],
   buy: ["buy", "خرید سرویس", "Buy a plan"],
   services: ["services", "سرویس‌های من", "My services"],
+  orders: ["orders", "سفارش‌های من", "My orders"],
   renew: ["renewList", "تمدید سرویس", "Renew a service"],
   wallet: ["wallet", "کیف پول", "Wallet"],
   support: ["support", "پشتیبانی", "Support"],
@@ -32,8 +33,8 @@ const customerCommands = {
 } as const;
 const staffCommands = {
   admin: ["admin", "پنل مدیریت"],
-  backup: ["backup", "پشتیبان‌گیری"],
-  restore: ["restore", "بازیابی"],
+  backup: ["adm:backup", "پشتیبان‌گیری"],
+  restore: ["adm:restore", "بازیابی"],
 } as const;
 type CustomerCommand = keyof typeof customerCommands;
 // Leave room for mode:<id>:incremental in Telegram's 64-byte callbacks.
@@ -89,6 +90,8 @@ export function commandAction(text: string, bot: string | undefined) {
       return !extra && ref.test(scoped[2])
         ? scoped[1] + ":" + scoped[2]
         : "unavailable";
+    const planLink = /^plan_(\d{1,10})$/.exec(arg || "");
+    if (planLink && !extra) return "plan:" + planLink[1];
     if (arg === "acct") return "acct";
     if (arg && Object.hasOwn(customerCommands, arg))
       return customerCommands[arg as CustomerCommand][0];

@@ -683,3 +683,68 @@ it("stops an unbounded archive at 24 MiB and notifies the backup chat in the own
     text: expect.stringContaining("multipart"),
   });
 });
+
+it("alerts the owner on panel outage and recovery transitions and sends deduplicated low-volume reminders", async () => {
+  const { e, api, calls, setTraffic } = await store(false);
+  await run(e, "DELETE FROM plan_targets WHERE panel_id=1");
+  await run(
+    e,
+    "INSERT INTO plan_targets(plan_id,panel_id,inbound_ids) VALUES(1,2,'[2,3]')",
+  );
+  await run(e, "UPDATE plans SET volume_gb=10");
+  await checkout(e, 1, { plan: 1, key: "vol-alert", method: "wallet" });
+  await saveSettings(e, {
+    panel_health_enabled: true,
+    volume_reminder_enabled: true,
+    volume_reminder_percent: 80,
+  });
+
+  // Set panel 1 already healthy and simulate outage on next health slot (job === 2).
+  await run(e, "UPDATE panels SET health='healthy',checked_at=0 WHERE id=1");
+  await run(e, "UPDATE panels SET health='healthy',checked_at=? WHERE id=2", Date.now());
+  const upstream = api.getMockImplementation()!;
+  let panelDown = true;
+  api.mockImplementation((url, opts) => {
+    if (panelDown && url.startsWith("https://dns.example/"))
+      return Promise.resolve(new Response("down", { status: 503 }));
+    return upstream(url, opts);
+  });
+  const base = Math.floor(Date.now() / 1200000) * 1200000;
+  const healthTick1 = base + 600000; // job === 2
+  const beforeDown = calls.length;
+  await scheduled(e, healthTick1);
+  const downAlerts = calls
+    .slice(beforeDown)
+    .filter((c) => c.path.endsWith("/sendMessage") && c.body.chat_id === e.OWNER_ID);
+  expect(downAlerts).toHaveLength(1);
+  expect(downAlerts[0].body.text).toContain("🔴");
+
+  // Recovery notifies owner with green alert.
+  panelDown = false;
+  await run(e, "UPDATE panels SET checked_at=0 WHERE id=1");
+  const healthTick2 = base + 1200000 + 600000; // next job === 2
+  const beforeUp = calls.length;
+  await scheduled(e, healthTick2);
+  const upAlerts = calls
+    .slice(beforeUp)
+    .filter((c) => c.path.endsWith("/sendMessage") && c.body.chat_id === e.OWNER_ID);
+  expect(upAlerts).toHaveLength(1);
+  expect(upAlerts[0].body.text).toContain("🟢");
+
+  // Usage at 90% triggers exactly one low-volume alert across two reminder ticks (job === 1).
+  setTraffic(4 * GiB, 5 * GiB);
+  const remTick1 = base + 300000; // job === 1
+  const beforeVol = calls.length;
+  await scheduled(e, remTick1);
+  const volAlerts1 = calls
+    .slice(beforeVol)
+    .filter((c) => c.path.endsWith("/sendMessage") && c.body.chat_id === 1);
+  expect(volAlerts1).toHaveLength(1);
+  expect(volAlerts1[0].body.text).toContain("📉");
+
+  await scheduled(e, remTick1 + 1200000);
+  const volAlerts2 = calls
+    .slice(beforeVol)
+    .filter((c) => c.path.endsWith("/sendMessage") && c.body.chat_id === 1);
+  expect(volAlerts2).toHaveLength(1);
+});

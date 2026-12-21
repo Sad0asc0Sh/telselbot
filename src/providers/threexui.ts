@@ -262,6 +262,17 @@ export class ThreeXUI
   async setEnabled(email: string, enable: boolean) {
     await this.updateClient(email, { enable });
   }
+  async revokeCredentials(email: string) {
+    const current = await this.getClient(email);
+    const id = crypto.randomUUID();
+    const subId = crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+    await this.updateClient(
+      email,
+      { id, password: id, subId },
+      current,
+    );
+    return { subId, id, url: this.subscriptionUrl(subId) };
+  }
   async deleteClient(email: string) {
     await this.api("/clients/del/" + segment(email), "POST");
   }

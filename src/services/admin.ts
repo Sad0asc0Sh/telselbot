@@ -536,10 +536,18 @@ export async function adminWrite(e: Env, key: string, d: Data) {
       break;
     case "message": {
       const { send, escHtml } = await import("../telegram/api");
+      const { locale } = await import("../i18n");
+      const targetId = integer(d.telegram_id);
+      const targetUser = await one<{ lang: string }>(
+        e,
+        "SELECT lang FROM users WHERE telegram_id=?",
+        targetId,
+      );
+      const { t } = await locale(e, targetUser?.lang || "fa");
       await send(
         e,
-        integer(d.telegram_id),
-        `✉️ <b>پیام پشتیبانی</b>\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n${escHtml(field(d.body, 3000))}`,
+        targetId,
+        `✉️ <b>${escHtml(t.supportReply)}</b>\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n${escHtml(field(d.body, 3000))}`,
         [],
         undefined,
         { parse_mode: "HTML" },

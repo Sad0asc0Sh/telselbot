@@ -534,8 +534,9 @@ app.get("/api/miniapp/tickets/:id", async (c) =>
   ),
 );
 app.post("/api/miniapp/tickets", async (c) => {
-  check(on(await settings(c.env), "support_ticket_new_enabled"), "disabled");
   const d = await c.req.json<{ id?: number; body: string }>();
+  if (!d.id)
+    check(on(await settings(c.env), "support_ticket_new_enabled"), "disabled");
   return c.json(
     await ticket(c.env, c.get("user").telegram_id, d.id || 0, d.body),
   );

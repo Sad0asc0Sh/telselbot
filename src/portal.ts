@@ -300,9 +300,11 @@ function dnsUsage(l: Link, client?: DnsClient | null): Stats {
         ? l.status
         : client.blocked
           ? "blocked"
-          : client.throttled
-            ? "throttled"
-            : l.status,
+          : !client.enabled
+            ? "disabled"
+            : client.throttled
+              ? "throttled"
+              : l.status,
   };
 }
 
@@ -425,6 +427,44 @@ async function upstream(
     60,
   );
   return JSON.parse(await open(e, sealed, key)) as Part;
+}
+
+export async function fetchSubscriptionConfigs(e: Env, sid: string) {
+  const items = await links(e, sid);
+  const sub = await required<Pick<Subscription, "quota_bytes">>(
+    e,
+    "SELECT quota_bytes FROM subscriptions WHERE id=?",
+    sid,
+  );
+  const pooled = sub.quota_bytes !== null;
+  const vpn = items.filter((l) => l.kind === "3x-ui" && l.status === "active" && l.sub_id);
+  const dns = items.filter((l) => l.kind === "dn3-ui" && l.status !== "deleted");
+  const [vpnParts, dnsParts] = await Promise.all([
+    Promise.allSettled(
+      vpn.map(async (l) => {
+        const p = await provider(e, l.panel_id);
+        check(p.kind === "3x-ui");
+        return upstream(e, l, p, "v2rayNG", pooled);
+      }),
+    ),
+    Promise.allSettled(
+      dns.map(async (l) => {
+        const p = await provider(e, l.panel_id);
+        check(p.kind === "dn3-ui");
+        const meta = await dnsMeta(e, l.panel_id, p);
+        return endpoints(meta.settings, p.publicEndpoints);
+      }),
+    ),
+  ]);
+  const uris = [
+    ...new Set(
+      vpnParts.flatMap((r) => (r.status === "fulfilled" ? parseUris(r.value.raw) : [])),
+    ),
+  ];
+  const dnsEndpoints = dnsParts.flatMap((r) =>
+    r.status === "fulfilled" && Object.keys(r.value).length ? [r.value] : [],
+  );
+  return { uris, dnsEndpoints };
 }
 
 const subByToken = (e: Env, token: string) =>

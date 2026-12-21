@@ -62,11 +62,22 @@ export async function subscriptionMenu(
       ["full", "🔄 " + t.full],
       ["carry", "♻️ " + t.carry],
     ];
+    const volText = sub.volume_gb ? `${sub.volume_gb} GB` : t.unlimited;
+    const durText = sub.duration_days
+      ? `${sub.duration_days} ${t.days}`
+      : t.unlimited;
     return {
       text: [
         ...heading,
-        `💰 <b>${sub.price.toLocaleString(user.lang)} ${escHtml(t.toman)}</b>`,
-        `📶 ${sub.volume_gb || escHtml(t.unlimited)} GB · ⏳ ${sub.duration_days || escHtml(t.unlimited)} ${escHtml(t.days)}`,
+        `💰 ${escHtml(t.priceLabel)}: <b>${sub.price.toLocaleString(user.lang)} ${escHtml(t.toman)}</b>`,
+        `📶 ${escHtml(t.volumeLabel)}: <b>${escHtml(volText)}</b>  ·  ⏳ ${escHtml(t.durationLabel)}: <b>${escHtml(durText)}</b>`,
+        ...(!manage && on(s, "wallet_enabled")
+          ? [`👛 ${escHtml(t.balance)}: <b>${user.balance.toLocaleString(user.lang)} ${escHtml(t.toman)}</b>`]
+          : []),
+        "",
+        `• <b>${escHtml(t.incremental)}</b>: ${escHtml(t.renewModeIncrementalHint)}`,
+        `• <b>${escHtml(t.full)}</b>: ${escHtml(t.renewModeFullHint)}`,
+        `• <b>${escHtml(t.carry)}</b>: ${escHtml(t.renewModeCarryHint)}`,
       ].join("\n"),
       buttons: modes.map(([mode, label]) => [
         btn(

@@ -1,4 +1,17 @@
-import { one, rows, run, type Env, type Link, type Plan } from "../core";
+import {
+  audit,
+  check,
+  one,
+  query,
+  random,
+  required,
+  rows,
+  run,
+  type Env,
+  type Link,
+  type Plan,
+} from "../core";
+import { provider } from "../providers";
 
 type SubscriptionSummary = Pick<
   Plan,
@@ -50,3 +63,94 @@ export const unlockLinks = (e: Env, id: string) =>
     "UPDATE subscription_links SET locked_until=0 WHERE subscription_id=?",
     id,
   );
+
+export async function revokeServiceAccess(e: Env, sid: string, actor: string) {
+  const sub = await required<{ id: string; status: string; trial: number }>(
+    e,
+    `SELECT s.id,s.status,(p.trial=1 OR o.kind='trial') AS trial
+       FROM subscriptions s JOIN orders o ON o.id=s.order_id JOIN plans p ON p.id=s.plan_id
+      WHERE s.id=?`,
+    sid,
+  );
+  check(!sub.trial, "disabled");
+  check(!["deleted", "processing"].includes(sub.status), "conflict", 409);
+  check(
+    !(await one(
+      e,
+      "SELECT id FROM orders WHERE subscription_id=? AND status IN ('processing','paid','failed') LIMIT 1",
+      sid,
+    )),
+    "busy",
+    409,
+  );
+  check(await lockLinks(e, sid), "busy", 409);
+  try {
+    const ls = await links(e, sid);
+    const updates: D1PreparedStatement[] = [];
+    for (const l of ls) {
+      if (l.kind !== "3x-ui" || !l.external_client_id || l.status === "deleted")
+        continue;
+      const p = await provider(e, l.panel_id, true);
+      check(p.kind === "3x-ui");
+      const next = await p.revokeCredentials(l.external_client_id);
+      updates.push(
+        query(
+          e,
+          "UPDATE subscription_links SET sub_id=? WHERE id=?",
+          next.subId,
+          l.id,
+        ),
+      );
+    }
+    const token = random(32);
+    await e.DB.batch([
+      ...updates,
+      query(e, "UPDATE subscriptions SET sub_token=? WHERE id=?", token, sid),
+      query(
+        e,
+        "UPDATE portal_access SET session_hash=NULL,session_until=0 WHERE subscription_id=?",
+        sid,
+      ),
+    ]);
+    await audit(e, actor, "revoke:" + sid);
+    return { sub_token: token };
+  } finally {
+    await unlockLinks(e, sid);
+  }
+}
+
+export async function toggleServiceEnabled(
+  e: Env,
+  sid: string,
+  enable: boolean,
+  actor: string,
+) {
+  const sub = await required<{ id: string; status: string; trial: number }>(
+    e,
+    `SELECT s.id,s.status,(p.trial=1 OR o.kind='trial') AS trial
+       FROM subscriptions s JOIN orders o ON o.id=s.order_id JOIN plans p ON p.id=s.plan_id
+      WHERE s.id=?`,
+    sid,
+  );
+  check(!sub.trial, "disabled");
+  check(sub.status === "active", "conflict", 409);
+  check(await lockLinks(e, sid), "busy", 409);
+  try {
+    const ls = await links(e, sid);
+    const targets = ls.filter(
+      (l) =>
+        l.external_client_id &&
+        l.status === "active" &&
+        (!enable || !l.quota_paused),
+    );
+    check(targets.length, "conflict", 409);
+    for (const l of targets) {
+      const p = await provider(e, l.panel_id, true);
+      await p.setEnabled(l.external_client_id!, enable);
+    }
+    await audit(e, actor, (enable ? "enable:" : "disable:") + sid);
+    return { enabled: enable };
+  } finally {
+    await unlockLinks(e, sid);
+  }
+}

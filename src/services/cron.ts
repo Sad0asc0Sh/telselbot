@@ -1,22 +1,25 @@
 import {
   audit,
-  base,
   DAY,
   one,
   query,
   rows,
   run,
+  subscriptionUrls,
   type Env,
   type Link,
 } from "../core";
 import { on, settings, type Settings } from "../config/settings-schema";
 import { provider } from "../providers";
+import { GB } from "../providers/dn3ui";
+import { GiB } from "../providers/threexui";
 import { btn, escHtml, send, urlBtn } from "../telegram/api";
 import { locale } from "../i18n";
 import { toJalali } from "../utils/jalali";
 import { refreshStatus } from "./dns";
-import { meterUpdate } from "./quota";
+import { metered, meterUpdate } from "./quota";
 import { sendBackup } from "./backup";
+import { shortPortal } from "./portal-access";
 import { cancelPendingCard, getOrder, settle } from "../financial";
 import { finalizePaidOrder, notifyOrder } from "../payments/fulfill";
 async function saveCursor(e: Env, key: string, value: object) {
@@ -86,9 +89,14 @@ async function broadcast(e: Env) {
 }
 async function health(e: Env, s: Settings, now: number) {
   if (!on(s, "panel_health_enabled")) return;
-  const panel = await one<{ id: number }>(
+  const panel = await one<{
+    id: number;
+    name: string;
+    kind: string;
+    health: string | null;
+  }>(
     e,
-    "SELECT id FROM panels WHERE enabled=1 AND checked_at<? ORDER BY checked_at LIMIT 1",
+    "SELECT id,name,kind,health FROM panels WHERE enabled=1 AND checked_at<? ORDER BY checked_at LIMIT 1",
     now - 900000,
   );
   if (panel) {
@@ -97,22 +105,46 @@ async function health(e: Env, s: Settings, now: number) {
     )
       .testConnection()
       .catch(() => false);
+    const next = ok ? "healthy" : "offline";
     await run(
       e,
       "UPDATE panels SET health=?,checked_at=? WHERE id=?",
-      ok ? "healthy" : "offline",
+      next,
       now,
       panel.id,
     );
+    if (
+      (panel.health === "healthy" && next === "offline") ||
+      (panel.health === "offline" && next === "healthy")
+    ) {
+      const owner = await one<{ lang: string }>(
+        e,
+        "SELECT lang FROM users WHERE telegram_id=?",
+        Number(e.OWNER_ID),
+      );
+      const { t } = await locale(e, owner?.lang || "fa");
+      const icon = next === "offline" ? "🔴" : "🟢";
+      const title =
+        next === "offline" ? t.panelDownAlert : t.panelUpAlert;
+      await send(
+        e,
+        e.OWNER_ID,
+        `${icon} <b>${escHtml(title)}</b>\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n🖥 ${escHtml(panel.name)} (<code>${escHtml(panel.kind)}</code>)`,
+        [[btn("🖥 " + t.panels, "adm:panels", "primary")]],
+        undefined,
+        { parse_mode: "HTML" },
+      ).catch(() => undefined);
+    }
   }
 }
 type Row = Link & {
   telegram_id: number;
   sub_token: string;
   lang: string;
+  plan_name: string;
   quota_bytes: number | null;
 };
-const candidates = `SELECT l.*,s.telegram_id,s.sub_token,s.quota_bytes,u.lang FROM subscription_links l JOIN subscriptions s ON s.id=l.subscription_id JOIN users u ON u.telegram_id=s.telegram_id WHERE l.locked_until<? `;
+const candidates = `SELECT l.*,s.telegram_id,s.sub_token,s.quota_bytes,u.lang,p.name AS plan_name FROM subscription_links l JOIN subscriptions s ON s.id=l.subscription_id JOIN users u ON u.telegram_id=s.telegram_id JOIN plans p ON p.id=s.plan_id WHERE l.locked_until<? `;
 async function lifetime(e: Env, s: Settings, now: number) {
   const delay = Number(s.expired_delete_days) * DAY;
   const expired = await rows<Row>(
@@ -195,47 +227,184 @@ async function reminders(e: Env, s: Settings, now: number) {
       );
     }
   }
-  if (!on(s, "renewal_reminder_enabled")) return;
-  const list = await rows<Row>(
-    e,
-    candidates +
-      `AND l.status='active' AND l.expires_at BETWEEN ? AND ? AND l.reminded_at=0 ORDER BY l.expires_at LIMIT 3`,
-    now,
-    now,
-    now + Number(s.renewal_reminder_days_before) * DAY,
-  );
-  await Promise.allSettled(
-    list.map(async (l) => {
-      const { t } = await locale(e, l.lang);
-      const left = Math.max(0, Math.ceil((l.expires_at - now) / DAY));
-      const url = base(e) + "/s/" + l.sub_token;
-      const msg = [
-        `⏰ <b>${escHtml(t.reminder)}</b>`,
-        "┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
-        `📅 ${escHtml(t.expires)}: <b>${toJalali(l.expires_at)}</b>`,
-        `⏳ ${escHtml(t.daysLeft)}: <b>${left}</b>`,
-        `🔗 <code>${escHtml(url)}</code>`,
-      ].join("\n");
-      await send(
-        e,
-        l.telegram_id,
-        msg,
-        [
-          [btn("🔄 " + t.renew, "renew:" + l.subscription_id, "primary")],
-          [urlBtn("🌐 " + t.subscription, url + "?view=page")],
-        ],
-        undefined,
-        { parse_mode: "HTML" },
-      );
-      await run(
-        e,
-        "UPDATE subscription_links SET reminded_at=? WHERE id=? AND expires_at=?",
-        now,
-        l.id,
-        l.expires_at,
-      );
-    }),
-  );
+  if (on(s, "renewal_reminder_enabled")) {
+    const list = await rows<Row>(
+      e,
+      candidates +
+        `AND l.status='active' AND l.expires_at BETWEEN ? AND ? AND l.reminded_at=0 ORDER BY l.expires_at LIMIT 3`,
+      now,
+      now,
+      now + Number(s.renewal_reminder_days_before) * DAY,
+    );
+    await Promise.allSettled(
+      list.map(async (l) => {
+        const { t } = await locale(e, l.lang);
+        const left = Math.max(0, Math.ceil((l.expires_at - now) / DAY));
+        const { raw: url, page } = subscriptionUrls(e, l.sub_token);
+        const access = await shortPortal(e, l.subscription_id).catch(() => null);
+        const portalUrl = access?.url || page;
+        const expDate =
+          l.lang === "fa"
+            ? toJalali(l.expires_at)
+            : new Date(l.expires_at).toLocaleDateString(l.lang);
+        const msg = [
+          `⏰ <b>${escHtml(t.reminder)}</b>`,
+          "┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
+          `📦 <b>${escHtml(l.plan_name)}</b>`,
+          `📅 ${escHtml(t.expires)}: <b>${escHtml(expDate)}</b>`,
+          `⏳ ${escHtml(t.daysLeft)}: <b>${left}</b>`,
+          `🔗 <code>${escHtml(url)}</code>`,
+        ].join("\n");
+        await send(
+          e,
+          l.telegram_id,
+          msg,
+          [
+            [btn("🔄 " + t.renew, "renew:" + l.subscription_id, "primary")],
+            [urlBtn("🌐 " + t.subscription, portalUrl)],
+          ],
+          undefined,
+          { parse_mode: "HTML" },
+        );
+        await run(
+          e,
+          "UPDATE subscription_links SET reminded_at=? WHERE id=? AND expires_at=?",
+          now,
+          l.id,
+          l.expires_at,
+        );
+      }),
+    );
+  }
+  if (on(s, "volume_reminder_enabled")) {
+    const threshold = Math.max(1, Math.min(99, Number(s.volume_reminder_percent) || 85));
+    const volList = await rows<Row & { kind: string }>(
+      e,
+      `SELECT l.*,pn.kind,s.telegram_id,s.sub_token,s.quota_bytes,u.lang,p.name AS plan_name
+         FROM subscription_links l
+         JOIN panels pn ON pn.id=l.panel_id
+         JOIN subscriptions s ON s.id=l.subscription_id
+         JOIN users u ON u.telegram_id=s.telegram_id
+         JOIN plans p ON p.id=s.plan_id
+        WHERE l.locked_until<? AND l.status='active' AND l.external_client_id IS NOT NULL
+          AND l.volume_gb>0 AND s.quota_bytes IS NULL AND p.trial=0
+        ORDER BY l.checked_at, l.id LIMIT 2`,
+      now,
+    );
+    await Promise.allSettled(
+      volList.map(async (l) => {
+        await run(
+          e,
+          "UPDATE subscription_links SET checked_at=? WHERE id=?",
+          now,
+          l.id,
+        );
+        const dedupKey = `volrem:${l.id}:${l.expires_at}:${l.volume_gb}`;
+        if (await one(e, "SELECT 1 FROM events WHERE key=? AND expires_at>?", dedupKey, now))
+          return;
+        const p = await provider(e, l.panel_id);
+        let used = 0;
+        let total = 0;
+        const unit = p.kind === "3x-ui" ? GiB : GB;
+        if (p.kind === "3x-ui") {
+          const tr = await p.getClientTraffic(l.external_client_id!);
+          used = tr.up + tr.down;
+          total = tr.total || Math.round(l.volume_gb * GiB);
+        } else {
+          const c = await p.getClient(l.external_client_id!);
+          used = metered(l, c.used_bytes);
+          total = Math.round(l.volume_gb * GB);
+        }
+        if (total <= 0) return;
+        const pct = Math.min(100, (used / total) * 100);
+        if (pct < threshold) return;
+        const inserted = await run(
+          e,
+          "INSERT OR IGNORE INTO events(key,expires_at) VALUES(?,?)",
+          dedupKey,
+          now + 30 * DAY,
+        );
+        if (!inserted) return;
+        const { t } = await locale(e, l.lang);
+        const remGb = Math.max(0, (total - used) / unit).toFixed(2);
+        const { page } = subscriptionUrls(e, l.sub_token);
+        const access = await shortPortal(e, l.subscription_id).catch(() => null);
+        await send(
+          e,
+          l.telegram_id,
+          [
+            `📉 <b>${escHtml(t.volumeReminderTitle)}</b>`,
+            "┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
+            `📦 <b>${escHtml(l.plan_name)}</b>`,
+            `🪫 ${escHtml(t.remaining)}: <b>${remGb} GB</b> (${Math.max(0, 100 - Math.round(pct))}%)`,
+          ].join("\n"),
+          [
+            [btn("🔄 " + t.renew, "renew:" + l.subscription_id, "primary")],
+            [urlBtn("🌐 " + t.subscription, access?.url || page)],
+          ],
+          undefined,
+          { parse_mode: "HTML" },
+        );
+      }),
+    );
+    const bundledList = await rows<{
+      id: string;
+      telegram_id: number;
+      sub_token: string;
+      quota_bytes: number;
+      used_bytes: number;
+      lang: string;
+      plan_name: string;
+      max_exp: number;
+    }>(
+      e,
+      `SELECT s.id,s.telegram_id,s.sub_token,s.quota_bytes,u.lang,p.name AS plan_name,
+              COALESCE(SUM(l.metered_bytes),0) AS used_bytes,
+              COALESCE(MAX(l.expires_at),0) AS max_exp
+         FROM subscriptions s
+         JOIN subscription_links l ON l.subscription_id=s.id
+         JOIN users u ON u.telegram_id=s.telegram_id
+         JOIN plans p ON p.id=s.plan_id
+        WHERE s.status='active' AND s.quota_bytes>0 AND p.trial=0
+        GROUP BY s.id
+       HAVING used_bytes*100 >= s.quota_bytes*?
+        LIMIT 2`,
+      threshold,
+    );
+    await Promise.allSettled(
+      bundledList.map(async (b) => {
+        const dedupKey = `volrem:bundle:${b.id}:${b.max_exp}:${b.quota_bytes}`;
+        const inserted = await run(
+          e,
+          "INSERT OR IGNORE INTO events(key,expires_at) VALUES(?,?)",
+          dedupKey,
+          now + 30 * DAY,
+        );
+        if (!inserted) return;
+        const pct = Math.min(100, (b.used_bytes / b.quota_bytes) * 100);
+        const remGb = Math.max(0, (b.quota_bytes - b.used_bytes) / GiB).toFixed(2);
+        const { t } = await locale(e, b.lang);
+        const { page } = subscriptionUrls(e, b.sub_token);
+        const access = await shortPortal(e, b.id).catch(() => null);
+        await send(
+          e,
+          b.telegram_id,
+          [
+            `📉 <b>${escHtml(t.volumeReminderTitle)}</b>`,
+            "┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
+            `📦 <b>${escHtml(b.plan_name)}</b>`,
+            `🪫 ${escHtml(t.remaining)}: <b>${remGb} GB</b> (${Math.max(0, 100 - Math.round(pct))}%)`,
+          ].join("\n"),
+          [
+            [btn("🔄 " + t.renew, "renew:" + b.id, "primary")],
+            [urlBtn("🌐 " + t.subscription, access?.url || page)],
+          ],
+          undefined,
+          { parse_mode: "HTML" },
+        );
+      }),
+    );
+  }
 }
 async function pending(e: Env, s: Settings, now: number) {
   await run(

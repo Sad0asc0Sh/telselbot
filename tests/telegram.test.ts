@@ -14,7 +14,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function chat() {
   const e = env();
-  const { calls, api } = panels();
+  const { calls, api, vpn, clients } = panels();
   let update = 0;
   const menus = () =>
     calls
@@ -51,7 +51,7 @@ function chat() {
     });
     return last();
   };
-  return { e, api, calls, menus, send, tap, click, keyboard };
+  return { e, api, calls, vpn, clients, menus, send, tap, click, keyboard };
 }
 
 async function subscriptions() {
@@ -476,4 +476,218 @@ it("refreshes only command menus once and does not reset the Telegram webhook", 
   for (const change of changes)
     expect(change.body.commands.map((x: { command: string }) => x.command)).toContain("renew");
   expect(calls.some((x) => x.path.endsWith("/setWebhook"))).toBe(false);
+});
+
+it("includes services and wallet in the inline main menu and ignores not-modified edit errors cleanly", async () => {
+  const { e, api, calls, send, click } = chat();
+  await seed(e);
+  const start = await send("/start");
+  const inlineCallbacks = start.reply_markup.inline_keyboard
+    .flat()
+    .map((b: Button) => b.callback_data);
+  expect(inlineCallbacks).toEqual(
+    expect.arrayContaining(["buy", "acct", "services", "wallet", "support", "language"]),
+  );
+
+  // Simulate Telegram returning "message is not modified" on editMessageText.
+  const upstream = api.getMockImplementation()!;
+  let editAttempts = 0;
+  api.mockImplementation((url, opts) => {
+    if (url.endsWith("/editMessageText")) {
+      editAttempts++;
+      return Promise.resolve(
+        Response.json({
+          ok: false,
+          description: "Bad Request: message is not modified",
+        }),
+      );
+    }
+    return upstream(url, opts);
+  });
+  const before = calls.length;
+  await click("home");
+  // Must NOT retry with stripped HTML/copy buttons or fall through to sendMessage.
+  expect(editAttempts).toBe(1);
+  expect(
+    calls.slice(before).filter((c) => c.path.endsWith("/sendMessage")),
+  ).toHaveLength(0);
+});
+
+it("validates discount codes interactively, keeps FSM on error, supports removal, and cancels pending card orders", async () => {
+  const { e, send, click } = chat();
+  await seed(e);
+  await saveSettings(e, { card_number: "6037991122334455", card_holder: "Ali" });
+  await run(
+    e,
+    "INSERT INTO discount_codes(code,percent,max_uses) VALUES('SAVE40',40,1)",
+  );
+  const planView = await click("plan:1");
+  expect(planView.text).toContain("VPN + Smart DNS");
+  expect(planView.text).not.toContain("قیمت به تومان");
+
+  const methodView = await click("choose:1");
+  expect(methodView.text).toContain("۱۰۰");
+  const discCb = methodView.reply_markup.inline_keyboard
+    .flat()
+    .find((b: Button) => b.callback_data?.startsWith("discount:"))!.callback_data!;
+  await click(discCb);
+
+  // Invalid code keeps FSM alive so the user can retry immediately.
+  const bad = await send("NOPE");
+  expect(bad.text).toContain("تخفیف نامعتبر");
+  const good = await send("save40");
+  expect(good.text).toContain("SAVE40");
+  expect(good.text).toContain("۶۰");
+
+  // Pay via card -> pending order reserves SAVE40.
+  const cardBtn = good.reply_markup.inline_keyboard
+    .flat()
+    .find((b: Button) => b.callback_data?.startsWith("pay:card:"))!.callback_data!;
+  const cardMsg = await click(cardBtn);
+  expect(cardMsg.text).toContain("۶۰");
+  expect(cardMsg.text).toContain("۶۰۰");
+  expect(
+    await required(e, "SELECT uses FROM discount_codes WHERE code='SAVE40'"),
+  ).toEqual({ uses: 1 });
+
+  // Order appears in My Orders and explicit cancellation releases the discount code.
+  const ordersList = await click("orders");
+  const orderBtn = ordersList.reply_markup.inline_keyboard
+    .flat()
+    .find((b: Button) => b.callback_data?.startsWith("order:"))!.callback_data!;
+  const orderCard = await click(orderBtn);
+  const cancelBtn = orderCard.reply_markup.inline_keyboard
+    .flat()
+    .find((b: Button) => b.callback_data?.startsWith("cancelorder:"))!.callback_data!;
+  const cancelled = await click(cancelBtn);
+  expect(cancelled.text).toContain("سفارش لغو شد");
+  expect(
+    await required(e, "SELECT uses FROM discount_codes WHERE code='SAVE40'"),
+  ).toEqual({ uses: 0 });
+});
+
+it("supports live inquiry with online status, individual configs, revoke access, toggle, history, and self-delete", async () => {
+  const { e, api, vpn, click } = chat();
+  await seed(e, true);
+  await adjust(e, 1, 500, "seed");
+  await saveSettings(e, { svc_show_delete: true });
+  const order = await checkout(e, 1, { plan: 1, method: "wallet", key: "svc-ops" });
+  const beforeSub = await required<{ sub_token: string }>(
+    e,
+    "SELECT sub_token FROM subscriptions WHERE id=?",
+    order.id,
+  );
+  const upstream = api.getMockImplementation()!;
+  api.mockImplementation((url, opts) => {
+    if (url.endsWith("/clients/onlines"))
+      return Promise.resolve(
+        Response.json({ success: true, obj: [vpn().email] }),
+      );
+    return upstream(url, opts);
+  });
+
+  // Live inquiry shows shared quota and live online indicator.
+  const inq = await click("inq:" + order.id);
+  const inqJson = JSON.stringify(inq.reply_markup);
+  expect(inqJson).toContain("حجم مشترک");
+  expect(inqJson).toContain("آنلاین");
+
+  // Individual configs & DNS endpoints view.
+  const cfgs = await click("svclinks:" + order.id);
+  expect(cfgs.text).toContain("vless://test@example.org:443#node");
+  expect(cfgs.text).toContain("9.9.9.9");
+
+  // Toggle disable then re-enable.
+  await click("svctoggle:" + order.id + ":0");
+  expect(vpn().enable).toBe(false);
+  await click("svctoggle:" + order.id + ":1");
+  expect(vpn().enable).toBe(true);
+
+  // Revoke credentials rotates sub_token and 3X-UI subId/UUID.
+  const oldSubId = vpn().subId;
+  const oldUuid = vpn().id;
+  await click("svccut:" + order.id);
+  await click("svccutok:" + order.id);
+  const afterSub = await required<{ sub_token: string }>(
+    e,
+    "SELECT sub_token FROM subscriptions WHERE id=?",
+    order.id,
+  );
+  expect(afterSub.sub_token).not.toBe(beforeSub.sub_token);
+  expect(vpn().subId).not.toBe(oldSubId);
+  expect(vpn().id).not.toBe(oldUuid);
+
+  // Service history displays purchase order.
+  const hist = await click("svchist:" + order.id);
+  expect(hist.text).toContain("۱۰۰");
+
+  // Self-delete removes subscription cleanly.
+  await click("userdel:" + order.id);
+  await click("userdelok:" + order.id);
+  expect(
+    await required(e, "SELECT status FROM subscriptions WHERE id=?", order.id),
+  ).toEqual({ status: "deleted" });
+});
+
+it("notifies wallet top-up approval with a checkmark and lets users reply to existing tickets when new tickets are disabled", async () => {
+  const { e, calls, send, click } = chat();
+  await saveSettings(e, { card_number: "6037991122334455" });
+  await click("topup");
+  // Below minimum keeps FSM alive; comma-formatted Persian digits work on retry.
+  const low = await send("500");
+  expect(low.text).toContain("حداقل شارژ");
+  const methods = await send("۵۰٬۰۰۰");
+  const cardBtn = methods.reply_markup.inline_keyboard[0][0].callback_data;
+  await click(cardBtn);
+  await send("ref-123");
+  const { id: topupId } = await required<{ id: string }>(
+    e,
+    "SELECT id FROM orders WHERE kind='topup'",
+  );
+  await adminWrite(e, "approve", { id: topupId });
+  const topupNotice = calls.findLast(
+    (c) => c.path.endsWith("/sendMessage") && c.body.chat_id === 1,
+  )?.body;
+  expect(topupNotice.text).toContain("✅");
+  expect(topupNotice.text).not.toContain("⏳");
+  expect(topupNotice.text).toContain("۵۰٬۰۰۰");
+
+  // Open ticket, then disable new tickets, and verify reply still succeeds.
+  await click("ticket:0");
+  await send("initial message");
+  await saveSettings(e, { support_ticket_new_enabled: false });
+  await click("ticket:1");
+  await send("follow-up reply");
+  const msgs = await rows<{ body: string }>(
+    e,
+    "SELECT body FROM ticket_messages WHERE ticket_id=1 ORDER BY id",
+  );
+  expect(msgs.map((m) => m.body)).toEqual(["initial message", "follow-up reply"]);
+});
+
+it("supports admin user search, clickable select settings, and 2-step broadcast confirmation", async () => {
+  const { e, send, click } = chat();
+  await seed(e);
+  await click("adm:usrsearch", 99);
+  const found = await send("Ali", 99);
+  expect(JSON.stringify(found.reply_markup)).toContain("usr:1");
+
+  // Enum setting renders clickable choices and saves on tap.
+  const { fields } = await import("../src/config/settings-schema");
+  const idx = fields.findIndex((f) => f.key === "delivery_style");
+  const picker = await click("set:" + idx, 99);
+  expect(JSON.stringify(picker.reply_markup)).toContain(`setval:${idx}:compact`);
+  await click(`setval:${idx}:compact`, 99);
+  const { settings } = await import("../src/config/settings-schema");
+  expect((await settings(e, true)).delivery_style).toBe("compact");
+
+  // Broadcast requires explicit confirmation step.
+  await click("adm:broadcast", 99);
+  const preview = await send("Hello everyone!", 99);
+  expect(JSON.stringify(preview.reply_markup)).toContain("bcastok");
+  expect(await rows(e, "SELECT * FROM broadcasts")).toEqual([]);
+  await click("bcastok", 99);
+  expect(await rows(e, "SELECT body FROM broadcasts")).toEqual([
+    { body: "Hello everyone!" },
+  ]);
 });

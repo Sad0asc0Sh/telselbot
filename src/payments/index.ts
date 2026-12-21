@@ -186,37 +186,67 @@ export async function receipt(
   );
   check(o, "busy", 409);
   if (notifyOwner) {
-    const owner = await one<{ lang: string }>(
-      e,
-      "SELECT lang FROM users WHERE telegram_id=?",
-      Number(e.OWNER_ID),
-    );
-    const { t } = await locale(e, owner?.lang);
+    const [owner, buyer, planRow, dbAdmins] = await Promise.all([
+      one<{ lang: string }>(
+        e,
+        "SELECT lang FROM users WHERE telegram_id=?",
+        Number(e.OWNER_ID),
+      ),
+      one<{ name: string; balance: number }>(
+        e,
+        "SELECT name,balance FROM users WHERE telegram_id=?",
+        uid,
+      ),
+      o.plan_id
+        ? one<{ name: string }>(e, "SELECT name FROM plans WHERE id=?", o.plan_id)
+        : Promise.resolve(null),
+      rows<{ telegram_id: number }>(e, "SELECT telegram_id FROM admins"),
+    ]);
+    const lang = owner?.lang || "fa";
+    const { t } = await locale(e, lang);
+    const kindLabel =
+      o.kind === "topup"
+        ? t.topup
+        : o.kind === "renew"
+          ? t.renew
+          : t.buy;
     const caption = [
       `💳 <b>${escHtml(t.review)}</b>`,
       "┄┄┄┄┄┄┄┄┄┄┄┄┄┄",
       `🆔 ${escHtml(t.order)}: <code>${escHtml(id)}</code>`,
-      `👤 ${escHtml(t.user)}: <code>${uid}</code>`,
-      `💰 ${o.amount.toLocaleString(owner?.lang || "fa")} ${escHtml(t.toman)}`,
+      `📌 ${escHtml(t.kind)}: <b>${escHtml(kindLabel)}</b>${planRow ? " · " + escHtml(planRow.name) : ""}`,
+      `👤 ${escHtml(t.user)}: ${buyer ? escHtml(buyer.name) + " · " : ""}<code>${uid}</code>`,
+      `💰 <b>${o.amount.toLocaleString(lang)} ${escHtml(t.toman)}</b>${o.discount ? ` · 🎟 <code>${escHtml(o.discount)}</code>` : ""}`,
+      ...(buyer
+        ? [`👛 ${escHtml(t.balance)}: ${buyer.balance.toLocaleString(lang)} ${escHtml(t.toman)}`]
+        : []),
       ...(text.trim() ? ["", escHtml(text.slice(0, 750))] : []),
     ].join("\n");
-    await send(
-      e,
-      e.OWNER_ID,
-      caption,
-      [
-        [
-          btn("✅ " + t.approve, "approve:" + id, "success"),
-          btn("❌ " + t.reject, "reject:" + id, "danger"),
-        ],
-        [
-          btn("👤 " + t.user, "usr:" + uid),
-          btn("🚫 " + t.ban, "ban:" + uid + ":1", "danger"),
-        ],
-      ],
-      photo,
-      { parse_mode: "HTML" },
-    ).catch(() => audit(e, "telegram", "receipt-notification-failed:" + id));
+    const staff = new Set<string>([String(e.OWNER_ID)]);
+    for (const a of dbAdmins) staff.add(String(a.telegram_id));
+    const results = await Promise.allSettled(
+      [...staff].map((chatId) =>
+        send(
+          e,
+          chatId,
+          caption,
+          [
+            [
+              btn("✅ " + t.approve, "approve:" + id, "success"),
+              btn("❌ " + t.reject, "reject:" + id, "danger"),
+            ],
+            [
+              btn("👤 " + t.user, "usr:" + uid),
+              btn("🚫 " + t.ban, "ban:" + uid + ":1", "danger"),
+            ],
+          ],
+          photo,
+          { parse_mode: "HTML" },
+        ),
+      ),
+    );
+    if (results.every((r) => r.status === "rejected"))
+      await audit(e, "telegram", "receipt-notification-failed:" + id);
   }
   return { ok: true };
 }

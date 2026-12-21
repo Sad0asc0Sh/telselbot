@@ -21,14 +21,17 @@ export function mainButtons(s: Settings, t: Settings, admin: boolean) {
     if (single) top.push([trial], [account]);
     else top.push([trial, account]);
   } else top.push([account]);
+  const middle: Button[][] = single
+    ? [[services], ...(wallet.length ? [wallet] : [])]
+    : [[services, ...wallet]];
   const bottom: Button[][] = single
     ? [[support], [language]]
     : [[support, language]];
-  if (single && wallet.length) bottom.unshift(wallet);
   if (admin) bottom.push([btn("⚙️ " + t.admin, "admin", "danger")]);
+  const menu = [...top, ...middle, ...bottom];
   return {
-    inline: [...top, ...bottom],
-    keyboard: [...top, single ? [services] : [services, ...wallet], ...bottom],
+    inline: menu,
+    keyboard: menu,
   };
 }
 
@@ -44,6 +47,7 @@ const navigation = new Set([
   "acct",
   "services",
   "service",
+  "orders",
   "wallet",
   "topup",
   "support",

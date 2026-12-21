@@ -2,12 +2,14 @@ import {
   check,
   field,
   integer,
+  one,
   query,
   required,
   rows,
   run,
   type Env,
 } from "../core";
+import { locale } from "../i18n";
 import { btn, escHtml, send } from "../telegram/api";
 import { subscriptionSummary } from "./subscriptions";
 export async function messages(e: Env, id: number, uid?: number) {
@@ -75,25 +77,47 @@ export async function ticket(
       now,
     );
   }
-  const header = admin
-    ? `🛠 <b>پاسخ پشتیبانی — تیکت #${id}</b>`
-    : `🎫 <b>تیکت #${id}</b>\n👤 کاربر: <code>${uid}</code>`;
-  await send(
-    e,
-    admin ? uid : e.OWNER_ID,
-    `${header}\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n${escHtml(body)}`,
-    [
-      [
-        btn(
-          admin ? "📂 مشاهده تیکت" : "↩️ پاسخ به تیکت",
-          (admin ? "ticket:" : "aticket:") + id,
-          "primary",
+  if (admin) {
+    const targetUser = await one<{ lang: string }>(
+      e,
+      "SELECT lang FROM users WHERE telegram_id=?",
+      uid,
+    );
+    const { t } = await locale(e, targetUser?.lang || "fa");
+    await send(
+      e,
+      uid,
+      `🛠 <b>${escHtml(t.supportReply)} — ${escHtml(t.tickets)} #${id}</b>\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n${escHtml(body)}`,
+      [[btn("📂 " + t.details + " #" + id, "ticket:" + id, "primary")]],
+      undefined,
+      { parse_mode: "HTML" },
+    ).catch(() => undefined);
+  } else {
+    const [ownerRow, dbAdmins] = await Promise.all([
+      one<{ lang: string }>(
+        e,
+        "SELECT lang FROM users WHERE telegram_id=?",
+        Number(e.OWNER_ID),
+      ),
+      rows<{ telegram_id: number }>(e, "SELECT telegram_id FROM admins"),
+    ]);
+    const { t } = await locale(e, ownerRow?.lang || "fa");
+    const staff = new Set<string>([String(e.OWNER_ID)]);
+    for (const a of dbAdmins) staff.add(String(a.telegram_id));
+    const msg = `🎫 <b>${escHtml(t.tickets)} #${id}</b>\n👤 ${escHtml(t.user)}: <code>${uid}</code>\n┄┄┄┄┄┄┄┄┄┄┄┄┄┄\n${escHtml(body)}`;
+    await Promise.allSettled(
+      [...staff].map((chatId) =>
+        send(
+          e,
+          chatId,
+          msg,
+          [[btn("↩️ " + t.reply, "aticket:" + id, "primary")]],
+          undefined,
+          { parse_mode: "HTML" },
         ),
-      ],
-    ],
-    undefined,
-    { parse_mode: "HTML" },
-  ).catch(() => undefined);
+      ),
+    );
+  }
   return { id };
 }
 export async function setTicketStatus(
