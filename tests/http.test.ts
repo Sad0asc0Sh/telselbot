@@ -324,3 +324,20 @@ it("offers manual commands with plain Telegram links on browsers without a porta
   expect(updated).toContain("https://support.example/help");
   expect(updated).not.toContain("?text=%2Fsupport");
 });
+
+it("embeds portal logos, favicon, and subscription QR inline for reverse proxies", async () => {
+  const { e, req, path } = await fixture();
+  const html = await (await req(path + "?view=page")).text();
+  expect(html).not.toContain('src="/clidns-logo.jpg"');
+  expect(html).not.toContain('src="/clivpn-mark.svg"');
+  expect(html).not.toContain('href="/clivpn-mark.svg"');
+  expect(html).toContain('href="data:image/svg+xml;base64,');
+  expect(html).toContain('src="data:image/svg+xml;base64,');
+  expect(html).toContain('src="data:image/jpeg;base64,');
+  expect(html).toContain('<template id="subQrTemplate"');
+  expect(html).toContain('shape-rendering="crispEdges"');
+  await saveSettings(e, { dsub_logo_url: "https://blocked.example/logo.png" });
+  const custom = await (await req(path + "?view=page")).text();
+  expect(custom).toContain('src="https://blocked.example/logo.png" data-fallback="data:image/svg+xml;base64,');
+});
+

@@ -15,3 +15,12 @@ On Windows, open the short portal address and click **ورود با تأیید �
 ## Current: Telegram approval only
 
 The previous password setup and recovery forms and handlers are retired. To sign in, click **ورود با تأیید تلگرام**. The bot privately sends the owner the exact number shown in the browser and two buttons, approve or decline. Compare the digits before approval. QR is a fallback and resolves to the *same* pending request. Only one live request is allowed per subscription, so refreshing cannot create a second notification with different digits. If needed, decline the old request on the phone to start again. Existing browser sessions and VPN URLs are unchanged. The Worker build applies migration `0006_portal_pairing_subscription_index.sql` before deployment.
+
+## Static portal assets on the Iran reverse proxy
+
+The portal page embeds the default Clidns logo, brand mark/favicon, and subscription QR code inline so they still render if the Iran proxy only forwards `/s/*`. To keep direct asset URLs and individual config QR codes working as well, ensure the Iran HTTPS virtual host on 2096 proxies these static GET paths to the Worker (note that `/clivpn-logo.jpg` was renamed to `/clidns-logo.jpg`):
+
+- `/portal.css`, `/portal.js`, `/bg-grid.js`, `/qr.js`
+- `/fa.woff2`, `/latin.woff2`
+- `/clivpn-mark.svg`, `/clidns-logo.jpg`
+

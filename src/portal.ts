@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import qrcode from "qrcode-generator";
 import {
   base,
   bounded,
@@ -35,6 +36,7 @@ import { toJalali } from "./utils/jalali";
 import {
   aliasAccess, legacyPortalRedirect, portalAccessPost, portalLoginView, portalSession, shortAlias,
 } from "./services/portal-access";
+import { PORTAL_LOGO_DATA_URL, PORTAL_MARK_DATA_URL } from "./portal-assets";
 
 import { telegramAction } from "./telegram/commands";
 
@@ -554,6 +556,32 @@ function buildProtocolBadge(parts: string[]) {
     .join('<span class="proto-sep">+</span>');
 }
 
+function makeCompactQrSvg(value: string) {
+  try {
+    const q = qrcode(0, "M");
+    q.addData(value);
+    q.make();
+    const n = q.getModuleCount();
+    const m = 4;
+    let d = "";
+    for (let r = 0; r < n; r++) {
+      let c = 0;
+      while (c < n) {
+        if (!q.isDark(r, c)) {
+          c++;
+          continue;
+        }
+        const s = c;
+        while (c < n && q.isDark(r, c)) c++;
+        d += `M${s + m} ${r + m}h${c - s}v1h-${c - s}z`;
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + m * 2} ${n + m * 2}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}"/></svg>`;
+  } catch {
+    return "";
+  }
+}
+
 function renderPortalPage(opts: {
   lang: Awaited<ReturnType<typeof locale>>;
   s: Settings;
@@ -923,7 +951,9 @@ function renderPortalPage(opts: {
   const defaultDeskTab = hasVpn ? "links" : hasDns ? "dns" : "apps";
   const showConfigs = on(s, "dsub_show_configs") && uniqueUris.length > 0;
   const showQr = on(s, "dsub_show_qr");
-  const avatarSrc = s.dsub_logo_url || "/clivpn-mark.svg";
+  const customLogo = s.dsub_logo_url || "";
+  const avatarSrc = customLogo || PORTAL_MARK_DATA_URL;
+  const subQrSvg = showQr ? makeCompactQrSvg(url) : "";
 
   return `<!doctype html>
 <html lang="${lang.code}" dir="${lang.dir}" data-theme="${esc(initTheme)}">
@@ -933,7 +963,7 @@ function renderPortalPage(opts: {
 <meta name="theme-color" content="${initTheme === "light" ? "#f2f6fc" : "#060911"}">
 <meta name="csrf" content="${csrfToken}">
 <title>${title} · ${esc(subName)}</title>
-<link rel="icon" href="/clivpn-mark.svg" type="image/svg+xml">
+<link rel="icon" href="${PORTAL_MARK_DATA_URL}" type="image/svg+xml">
 <link rel="stylesheet" href="/portal.css">
 </head>
 <body class="sub-body" data-desk-tab="${esc(defaultDeskTab)}" data-mob-screen="dashboard" data-labels="${esc(JSON.stringify(labels))}">
@@ -954,7 +984,7 @@ function renderPortalPage(opts: {
   <div class="profile-container">
     <div class="profile-img-wrapper">
       <div class="profile-img ${stateCls}">
-        <img src="${esc(avatarSrc)}" alt="${title}">
+        <img src="${esc(avatarSrc)}"${customLogo ? ` data-fallback="${PORTAL_MARK_DATA_URL}"` : ""} alt="${title}">
       </div>
       <span class="online-dot ${stateCls}"></span>
       <span class="online-status-text ${stateCls}">${esc(t[effectiveStatus] || effectiveStatus)}</span>
@@ -1205,7 +1235,7 @@ ${
 
 <footer class="sub-footer">
   <div class="footer-brand">
-    <span class="clivpn-logo-badge"><img src="/clidns-logo.jpg" alt="Clidns" class="clivpn-logo"></span>
+    <span class="clivpn-logo-badge"><img src="${PORTAL_LOGO_DATA_URL}" alt="Clidns" class="clivpn-logo"></span>
     <span>${esc(s.dsub_footer_text || s.dsub_brand || s.store_name)}</span>
   </div>
   <div class="footer-links">
@@ -1221,6 +1251,7 @@ ${
   <button type="button" class="nav-item" data-screen="download">${I.dl}<span>${esc(t.appsTab)}</span></button>
 </nav>
 
+${subQrSvg ? `<template id="subQrTemplate" data-qr-val="${esc(url)}">${subQrSvg}</template>` : ""}
 <dialog>
   <div id="qr"></div>
   <p class="qr-caption" id="qrCaption"></p>

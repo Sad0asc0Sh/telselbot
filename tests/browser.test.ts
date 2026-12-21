@@ -263,3 +263,85 @@ it.skipIf(!existsSync(browserPath))(
   },
   30000,
 );
+
+it.skipIf(!existsSync(browserPath))(
+  "renders portal logos and subscription QR when static image and qr.js routes return 404",
+  async () => {
+    const browser = await chromium.launch({
+      executablePath: browserPath,
+      headless: true,
+    });
+    const e = env();
+    panels();
+    try {
+      await seed(e);
+      await adjust(e, 1, 200, "init");
+      const { checkout } = await import("../src/payments");
+      const { service } = await import("../src/payments/fulfill");
+      const { saveSettings } = await import("../src/config/settings-schema");
+      const order = await checkout(e, 1, { plan: 1, method: "wallet", key: "proxy-assets" });
+      const sub = await service(e, order.id);
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+      });
+      const errors: string[] = [];
+      context.on("page", (page) =>
+        page.on("pageerror", (err) => errors.push(err.message)),
+      );
+      await context.route("**/*", async (route) => {
+        const r = route.request(),
+          url = new URL(r.url());
+        if (url.origin !== e.PUBLIC_URL) return route.abort();
+        const file = url.pathname.slice(1);
+        if (["clidns-logo.jpg", "clivpn-mark.svg", "qr.js"].includes(file)) {
+          return route.fulfill({ status: 404, body: "Not Found" });
+        }
+        if (["portal.js", "portal.css", "bg-grid.js", "fa.woff2", "latin.woff2"].includes(file)) {
+          return route.fulfill({ path: "public/" + file });
+        }
+        const headers = new Headers(await r.allHeaders());
+        headers.set("cf-connecting-ip", "192.0.2.1");
+        const res = await app.fetch(
+          new Request(url, { method: r.method(), headers, body: r.postData() }),
+          e,
+          { waitUntil: () => undefined } as unknown as ExecutionContext,
+        );
+        await route.fulfill({
+          status: res.status,
+          headers: Object.fromEntries(res.headers),
+          body: Buffer.from(await res.arrayBuffer()),
+        });
+      });
+      const p = await context.newPage();
+      p.setDefaultTimeout(3500);
+      await p.goto(e.PUBLIC_URL + "/s/" + sub.sub_token + "?view=page");
+      await p.waitForFunction(
+        "Array.from(document.querySelectorAll('img')).every((img) => img.complete && img.naturalWidth > 0)",
+      );
+      expect(await p.locator("img").count()).toBeGreaterThanOrEqual(2);
+      await p.locator("[data-qr]").first().click();
+      await p.locator("dialog svg").waitFor();
+      expect(await p.locator("output").isVisible()).toBe(false);
+      if (process.env.SCREENSHOTS) {
+        mkdirSync(".local", { recursive: true });
+        await p.locator("dialog button").click();
+        await p.evaluate("window.scrollTo(0, 0)");
+        await p.waitForTimeout(200);
+        await p.screenshot({ path: ".local/portal-proxy-top.png" });
+        await p.evaluate("window.scrollTo(0, document.body.scrollHeight)");
+        await p.waitForTimeout(200);
+        await p.screenshot({ path: ".local/portal-proxy-bottom.png" });
+      }
+      await saveSettings(e, { dsub_logo_url: "https://blocked.example/logo.png" });
+      await p.reload();
+      await p.waitForFunction(
+        "Array.from(document.querySelectorAll('img')).every((img) => img.complete && img.naturalWidth > 0 && img.src.startsWith('data:image/'))",
+      );
+      expect(errors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  },
+  30000,
+);
+

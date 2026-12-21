@@ -110,7 +110,25 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") setLangMenu(false);
 });
 
+// Swap broken custom logo URLs (e.g. blocked origin behind reverse proxy)
+document.querySelectorAll("img[data-fallback]").forEach((img) => {
+  const swap = () => {
+    const next = img.dataset.fallback;
+    if (!next) return;
+    img.removeAttribute("data-fallback");
+    img.src = next;
+  };
+  if (img.complete && img.naturalWidth === 0) swap();
+  else img.addEventListener("error", swap, { once: true });
+});
+
+const subQrTpl = document.querySelector("#subQrTemplate[data-qr-val]");
+const bundledQrSvg = (value) =>
+  subQrTpl && subQrTpl.dataset.qrVal === value ? subQrTpl.innerHTML : "";
+
 async function makeQrSvg(value, cellSize = 5) {
+  const embedded = bundledQrSvg(value);
+  if (embedded) return embedded;
   const { default: qr } = await import("/qr.js");
   qr.stringToBytes = (s) => Array.from(new TextEncoder().encode(s));
   const q = qr(0, "M");
