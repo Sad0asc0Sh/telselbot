@@ -3,7 +3,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import qrcode from "qrcode-generator";
 import { settings } from "../config/settings-schema";
 import { redeemPair, startPair } from "./portal-pair";
-import { btn, escHtml, send } from "../telegram/api";
+import { btn, send } from "../telegram/api";
 import { telegramAction } from "../telegram/commands";
 import { renewalCard, supportCard } from "../telegram/cards";
 import { locale } from "../i18n";
@@ -213,8 +213,7 @@ async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, 
   } else {
     card = await supportCard(e, a.telegram_id, s, lang.t, fa);
   }
-  const context = (fa ? "کد اشتراک: " : "Subscription code: ") + "<code>" + escHtml(a.alias) + "</code>";
-  const delivered = await send(e, a.telegram_id, card.text + "\n\n" + context, card.buttons, undefined, { parse_mode: "HTML", silent: true })
+  const delivered = await send(e, a.telegram_id, card.text, card.buttons, undefined, { parse_mode: "HTML", silent: true })
     .then(() => true, () => false);
   // The bot already accepted the action. Navigate directly, without another portal screen.
   if (c.req.header("Accept")?.includes("application/json"))

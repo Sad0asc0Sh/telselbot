@@ -1872,14 +1872,21 @@ html[data-theme="light"] .clivpn-logo-badge {
   align-items: center;
   gap: 12px;
 }
-.sub-footer a {
+.sub-footer button.footer-action {
+  font: inherit;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.sub-footer :is(a, .footer-action) {
   color: var(--accent);
   font-weight: 700;
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
-.sub-footer a svg {
+.sub-footer :is(a, .footer-action) svg {
   width: 14px;
   height: 14px;
 }
@@ -2522,29 +2529,4 @@ output {
   .status-dot-ring {
     animation: none !important;
   }
-}
-
-button.footer-action { font: inherit; cursor: pointer; border: 0; background: transparent; }
-
-/* Keep mobile Telegram handoff status in the portal, above its bottom nav. */
-.telegram-handoff-status {
-  position: fixed;
-  inset-inline: 1rem;
-  bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
-  max-width: 28rem;
-  margin-inline: auto;
-  z-index: 120;
-  padding: 1rem 2.25rem 1rem 1rem;
-  background: #111e38;
-  color: #fff;
-  border: 1px solid #50638d;
-  border-radius: 1rem;
-  box-shadow: 0 8px 32px #0008;
-}
-.telegram-handoff-status[hidden], .telegram-handoff-status [hidden] { display: none; }
-.telegram-handoff-status p { margin: 0; line-height: 1.65; }
-.telegram-handoff-status a { margin-block-start: .55rem; }
-.telegram-handoff-status [data-handoff-close] {
-  position: absolute; inset-inline-start: .45rem; top: .4rem;
-  border: 0; background: transparent; color: inherit; font-size: 1.4rem; cursor: pointer;
 }

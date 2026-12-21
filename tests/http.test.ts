@@ -260,6 +260,10 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect(portalHtml).toContain('id="telegram-handoff"');
   expect(portalHtml).toContain('name="command" value="/renew"');
   expect(portalHtml).toContain('name="command" value="/support"');
+  expect(portalHtml).toContain('class="promo-btn primary"');
+  expect(portalHtml).toContain('تمدید ساب');
+  expect(portalHtml).not.toContain('telegram-handoff-status');
+  expect(portalHtml).not.toContain('فرمان‌های دستی تلگرام');
   expect(portalHtml).not.toContain("t.me/samplebot?text=");
   const handoff = (action: string, authorized: boolean, origin = e.PORTAL_EDGE_ORIGIN, inline = false) => req(alias + "/access", {
     method: "POST", headers: { ...edge, Origin: origin!, ...(authorized ? { Cookie: cookie } : {}), ...(inline ? { Accept: "application/json" } : {}) },
@@ -275,9 +279,9 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const renewal = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && JSON.stringify(x.body).includes("mode:" + o.id + ":full"));
   expect(renewal?.body.chat_id).toBe(1);
   expect(renewal?.body.disable_notification).toBe(true);
-  expect(renewal?.body.text).toMatch(/^🔄 <b>تمدید اشتراک — /);
+  expect(renewal?.body.text).toMatch(/^🔄 <b>تمدید — /);
   expect(renewal?.body.text).not.toContain("/renew");
-  expect(renewal?.body.text).toContain("کد اشتراک: <code>" + alias.slice(3) + "</code>");
+  expect(renewal?.body.text).not.toContain("کد اشتراک:");
   expect((await handoff("/renew other-subscription", true)).status).toBe(400);
   expect((await rows(e, "SELECT id FROM orders"))).toHaveLength(orderCount);
   const supportRelay = await handoff("/support", true);
@@ -331,15 +335,14 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect((await post({ mode: "pair-poll", ...second })).status).toBe(410);
 });
 
-it("offers manual commands with plain Telegram links on browsers without a portal session", async () => {
+it("preserves the original Telegram actions without a portal session", async () => {
   const { e, req, path, o } = await fixture();
   const page = await (await req(path + "?view=page")).text();
-  expect(page).toContain('href="https://t.me/samplebot"');
+  expect(page).toContain('href="https://t.me/samplebot?start=renew_' + o.id + '"');
+  expect(page).toContain('href="https://t.me/samplebot?start=support"');
+  expect(page).not.toContain('فرمان‌های دستی تلگرام');
+  expect(page).not.toContain('id="telegram-handoff"');
   expect(page).not.toContain("t.me/samplebot?text=");
-  expect(page).toContain('data-copy-val="/renew ' + o.id + '"');
-  expect(page).toContain('data-copy-val="/support"');
-  expect(page).not.toContain("?start=renew_");
-  expect(page).not.toContain("?start=support");
   await run(e, "INSERT OR REPLACE INTO settings(key,value) VALUES('bot_username','customerbot')");
   await e.CACHE.delete("settings");
   e.BOT_USERNAME = "";

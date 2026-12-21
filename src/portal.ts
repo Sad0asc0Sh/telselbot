@@ -595,7 +595,6 @@ function renderPortalPage(opts: {
   renewCommand?: string;
   supportCommand?: string;
   telegramHandoff?: string;
-  telegramHandoffLink?: string;
   csrfToken: string;
   shared?: Stats;
   hasVpn: boolean;
@@ -624,7 +623,6 @@ function renderPortalPage(opts: {
     renewCommand,
     supportCommand,
     telegramHandoff,
-    telegramHandoffLink,
     csrfToken,
     shared,
     hasVpn,
@@ -638,7 +636,7 @@ function renderPortalPage(opts: {
   const isFa = lang.code === "fa";
   const actionButton = (kind: "renew" | "support", css: string, inner: string) =>
     telegramHandoff && (kind === "renew" ? renewCommand : supportCommand)
-      ? `<button type="submit" form="telegram-handoff" name="command" value="/${kind}" data-handoff-title="${esc(kind === "renew" ? t.renewSub : t.support)}" class="${css}">${inner}</button>`
+      ? `<button type="submit" form="telegram-handoff" name="command" value="/${kind}" class="${css}">${inner}</button>`
       : `<a href="${esc(kind === "renew" ? renew : support)}" class="${css}">${inner}</a>`;
   const renewButton = (css: string, labelClass = "") => actionButton("renew", css, I.renew + `<span class="${labelClass}">${esc(t.renewSub)}</span>`);
   const supportButton = (css: string, labelClass = "") => actionButton("support", css, I.send + `<span class="${labelClass}">${esc(t.support)}</span>`);
@@ -1107,12 +1105,7 @@ function renderPortalPage(opts: {
   ${dnsCardsHtml}
   ${dnsRecords.length < dnsTotal ? `<div class="ip-status-banner alert">${I.warn}<span>${esc(t.dns)} · ${esc(t.offline)}</span></div>` : ""}
 
-  ${telegramHandoff && telegramHandoffLink ? `<form hidden id="telegram-handoff" action="${esc(telegramHandoff)}" method="post"><input type="hidden" name="mode" value="telegram"><input type="hidden" name="lang" value="${esc(lang.code)}"></form>
-    <aside id="telegram-handoff-status" class="telegram-handoff-status" hidden>
-      <p role="status" data-handoff-message></p>
-      <a class="promo-btn primary" data-handoff-open href="${esc(telegramHandoffLink)}" hidden>${esc(isFa ? "باز کردن تلگرام" : "Open Telegram")}</a>
-      <button type="button" data-handoff-close aria-label="${esc(isFa ? "بستن" : "Dismiss")}">×</button>
-    </aside>` : ""}
+  ${telegramHandoff ? `<form hidden id="telegram-handoff" action="${esc(telegramHandoff)}" method="post"><input type="hidden" name="mode" value="telegram"><input type="hidden" name="lang" value="${esc(lang.code)}"></form>` : ""}
   <section class="promo-card">
     <div class="promo-text">${s.dsub_notice ? esc(s.dsub_notice) : esc(t.promoCta)}</div>
     <div class="promo-buttons">
@@ -1120,13 +1113,6 @@ function renderPortalPage(opts: {
       ${supportButton("promo-btn")}
     </div>
   </section>
-  ${(renewCommand && !subTrial) || supportCommand ? `<details class="faq-card">
-    <summary>${isFa ? "فرمان‌های دستی تلگرام" : "Telegram commands"}</summary>
-    <p>${isFa ? "فرمان درست را کپی کنید و در گفت‌وگو با ربات بفرستید." : "Copy the matching command and send it in the bot chat."}</p>
-    ${renewCommand && !subTrial ? `<button type="button" class="ip-copy-btn" data-copy-val="${esc(renewCommand)}">${I.copy} ${isFa ? "کپی فرمان تمدید" : "Copy renew command"}</button>` : ""}
-    ${supportCommand ? `<button type="button" class="ip-copy-btn" data-copy-val="${esc(supportCommand)}">${I.copy} ${isFa ? "کپی فرمان پشتیبانی" : "Copy support command"}</button>` : ""}
-  </details>` : ""}
-
   <section class="actions-grid">
     ${
       subTrial
@@ -1294,8 +1280,10 @@ export async function portal(c: C) {
   const bot = s.bot_username || e.BOT_USERNAME;
   const supportDraft = s.dsub_support_url ? null : telegramAction(bot, "support");
   const renewDraft = telegramAction(bot, "renew", sub.id);
-  const support = s.dsub_support_url || supportDraft?.url || base(e);
-  const renew = renewDraft?.url || base(e) + "/mini?renew=" + encodeURIComponent(sub.id);
+  // Only legacy pages without a signed-in session use Telegram's deep links.
+  const support = s.dsub_support_url || (supportDraft ? supportDraft.url + "?start=support" : base(e));
+  const renew = renewDraft ? renewDraft.url + "?start=renew_" + encodeURIComponent(sub.id)
+    : base(e) + "/mini?renew=" + encodeURIComponent(sub.id);
   const [items, lang] = await Promise.all([
     links(e, sub.id),
     locale(e, c.req.query("lang") || sub.lang),
@@ -1395,7 +1383,6 @@ export async function portal(c: C) {
       renewCommand: renewDraft?.text,
       supportCommand: supportDraft?.text,
       telegramHandoff: session && (renewDraft || supportDraft) ? "/s/" + token + "/access" : undefined,
-      telegramHandoffLink: renewDraft?.url || supportDraft?.url,
       csrfToken: await csrf(e, session ? token + ":" + session : token),
       shared,
       hasVpn: items.some((l) => l.kind === "3x-ui"),
