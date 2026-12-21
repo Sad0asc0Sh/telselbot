@@ -168,6 +168,51 @@ export async function savePlan(e: Env, d: Data) {
   ]);
   return result[0].results[0];
 }
+export async function deletePlan(e: Env, id: number) {
+  await required(e, "SELECT id FROM plans WHERE id=?", id);
+  check(
+    !(await one(e, "SELECT id FROM subscriptions WHERE plan_id=? LIMIT 1", id)) &&
+      !(await one(
+        e,
+        "SELECT id FROM orders WHERE plan_id=? AND status!='rejected' LIMIT 1",
+        id,
+      )),
+    "planInUse",
+    409,
+  );
+  try {
+    const [, , removed] = await e.DB.batch([
+      query(
+        e,
+        "UPDATE orders SET plan_id=NULL WHERE plan_id=? AND status='rejected'",
+        id,
+      ),
+      query(e, "DELETE FROM plan_targets WHERE plan_id=?", id),
+      query(e, "DELETE FROM plans WHERE id=?", id),
+    ]);
+    check(removed.meta.changes === 1, "missing", 404);
+  } catch (err) {
+    if (/FOREIGN KEY constraint failed/i.test(String(err)))
+      throw new Problem("planInUse", 409);
+    throw err;
+  }
+}
+export async function deleteCategory(e: Env, id: number) {
+  await required(e, "SELECT id FROM categories WHERE id=?", id);
+  check(
+    !(await one(e, "SELECT id FROM plans WHERE category_id=? LIMIT 1", id)),
+    "categoryInUse",
+    409,
+  );
+  try {
+    const removed = await run(e, "DELETE FROM categories WHERE id=?", id);
+    check(removed === 1, "missing", 404);
+  } catch (err) {
+    if (/FOREIGN KEY constraint failed/i.test(String(err)))
+      throw new Problem("categoryInUse", 409);
+    throw err;
+  }
+}
 const lists: Record<string, string> = {
   panels:
     "SELECT id,name,kind,base_url,sub_base_url,enabled,health,checked_at,dns_endpoints FROM panels ORDER BY id DESC",
@@ -530,6 +575,9 @@ export async function adminWrite(e: Env, key: string, d: Data) {
         integer(d.id),
       );
       break;
+    case "plan_delete":
+      await deletePlan(e, integer(d.id));
+      return { status: "planDeleted" };
     case "category_toggle":
       await run(
         e,
@@ -538,6 +586,9 @@ export async function adminWrite(e: Env, key: string, d: Data) {
         integer(d.id),
       );
       break;
+    case "category_delete":
+      await deleteCategory(e, integer(d.id));
+      return { status: "categoryDeleted" };
     case "message": {
       const { send, escHtml } = await import("../telegram/api");
       const { locale } = await import("../i18n");

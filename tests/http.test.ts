@@ -736,3 +736,84 @@ it("keeps a Smart DNS portal session open through pending IP activation and temp
   ).toEqual({ session_hash: null, session_until: 0 });
 });
 
+it("deletes unused plans and empty categories while guarding foreign-key dependencies", async () => {
+  const { e, req, o } = await fixture();
+  const login = await req("/api/admin/login", {
+    method: "POST",
+    body: JSON.stringify({ password: e.ADMIN_PASSWORD }),
+    headers: { origin: e.PUBLIC_URL },
+  });
+  const cookie = login.headers.get("Set-Cookie")!.split(";")[0];
+  const { csrf } = await login.json<{ csrf: string }>();
+  const post = (resource: string, body: Record<string, unknown>) =>
+    req("/api/admin/" + resource, {
+      method: "POST",
+      headers: {
+        cookie,
+        Origin: e.PUBLIC_URL,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrf,
+      },
+      body: JSON.stringify(body),
+    });
+
+  // Plan 1 has a fulfilled subscription from fixture() -> cannot be deleted.
+  const blockedPlan = await post("plan_delete", { id: 1 });
+  expect(blockedPlan.status).toBe(409);
+  expect(await blockedPlan.json()).toEqual({ error: "planInUse" });
+
+  // Category 1 still contains plan 1 -> cannot be deleted.
+  const blockedCat = await post("category_delete", { id: 1 });
+  expect(blockedCat.status).toBe(409);
+  expect(await blockedCat.json()).toEqual({ error: "categoryInUse" });
+
+  // Create a fresh category and a fresh plan inside it.
+  const newCat = (await (await post("categories", { name: "Temp Cat" })).json<{ id: number }>()).id;
+  const newPlan = (
+    await (
+      await post("plans", {
+        category_id: newCat,
+        name: "Temp Plan",
+        price: 50,
+        duration_days: 7,
+        volume_gb: 5,
+        targets: [{ panel_id: 2, inbound_ids: [2] }],
+      })
+    ).json<{ id: number }>()
+  ).id;
+
+  // Rejected-only order referencing newPlan should be detached so newPlan can still be deleted.
+  await run(
+    e,
+    `INSERT INTO orders(id,telegram_id,request_key,kind,plan_id,amount,method,status,snapshot,created_at,updated_at)
+     VALUES('ord-rej',1,'rej-key','buy',?,50,'card','rejected','{}',1,1)`,
+    newPlan,
+  );
+  // Pending order blocks deletion until rejected/cancelled.
+  await run(
+    e,
+    `INSERT INTO orders(id,telegram_id,request_key,kind,plan_id,amount,method,status,snapshot,created_at,updated_at)
+     VALUES('ord-pend',1,'pend-key','buy',?,50,'card','pending','{}',1,1)`,
+    newPlan,
+  );
+  expect((await post("plan_delete", { id: newPlan })).status).toBe(409);
+
+  await run(e, "UPDATE orders SET status='rejected' WHERE id='ord-pend'");
+  const delPlan = await post("plan_delete", { id: newPlan });
+  expect(delPlan.status).toBe(200);
+  expect(await delPlan.json()).toEqual({ status: "planDeleted" });
+  expect(await one(e, "SELECT id FROM plans WHERE id=?", newPlan)).toBeNull();
+  expect(await rows(e, "SELECT * FROM plan_targets WHERE plan_id=?", newPlan)).toEqual([]);
+  expect(await one(e, "SELECT plan_id FROM orders WHERE id='ord-rej'")).toEqual({ plan_id: null });
+  expect((await post("plan_delete", { id: newPlan })).status).toBe(404);
+
+  // Now the category is empty and can be deleted cleanly.
+  const delCat = await post("category_delete", { id: newCat });
+  expect(delCat.status).toBe(200);
+  expect(await delCat.json()).toEqual({ status: "categoryDeleted" });
+  expect(await one(e, "SELECT id FROM categories WHERE id=?", newCat)).toBeNull();
+  expect((await post("category_delete", { id: newCat })).status).toBe(404);
+  expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
+  expect(o.id).toBeTruthy();
+});
+

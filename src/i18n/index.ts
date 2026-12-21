@@ -442,6 +442,24 @@ const text: Record<string, [string, string]> = {
   livePreview: ["پیش‌نمایش زنده", "Live preview"],
   palette: ["پالت رنگی آماده", "Color presets"],
   duplicate: ["کپی طرح", "Duplicate"],
+  deletePlanConfirm: [
+    "این طرح برای همیشه از دیتابیس حذف می‌شود. ادامه می‌دهید؟",
+    "Delete this plan permanently from the database?",
+  ],
+  planDeleted: ["طرح حذف شد", "Plan deleted"],
+  planInUse: [
+    "این طرح دارای اشتراک یا سفارش است و قابل حذف نیست؛ می‌توانید آن را غیرفعال کنید.",
+    "This plan has linked subscriptions or orders and cannot be deleted; disable it instead.",
+  ],
+  deleteCategoryConfirm: [
+    "این دسته برای همیشه از دیتابیس حذف می‌شود. ادامه می‌دهید؟",
+    "Delete this category permanently from the database?",
+  ],
+  categoryDeleted: ["دسته حذف شد", "Category deleted"],
+  categoryInUse: [
+    "این دسته دارای طرح است. ابتدا طرح‌های آن را حذف کنید یا به دستهٔ دیگری منتقل کنید.",
+    "This category still has plans. Delete its plans or move them to another category first.",
+  ],
   dropFile: ["فایل پشتیبان را اینجا رها کنید یا کلیک کنید", "Drop backup file here or click to browse"],
   typeRestore: ["برای تأیید جایگزینی کامل اطلاعات، کلمهٔ RESTORE را تایپ کنید:", "Type RESTORE to confirm full replacement:"],
   chars: ["نویسه", "chars"],

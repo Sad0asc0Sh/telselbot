@@ -95,6 +95,10 @@ const label = (k) => esc(Object.hasOwn(t, k) ? t[k] : k);
 const money = (n) =>
   `<span class="ltr">${Number(n || 0).toLocaleString(code)}</span> ${label("toman")}`;
 const status = (k) => `<span class="badge ${esc(k)}">${label(k)}</span>`;
+const avatarChar = (name) => {
+  const s = String(name || "").trim();
+  return s ? Array.from(s)[0].toUpperCase() : "?";
+};
 const key = () => crypto.randomUUID();
 const normFa = (s) =>
   String(s || "")
@@ -524,7 +528,7 @@ async function renderAdmin() {
           : ""
       }
     </aside>
-    <div class="adm-main${section === "orders" ? " adm-main-orders" : ""}">
+    <div class="adm-main${section === "orders" ? " adm-main-orders" : section === "users" ? " adm-main-users" : ""}">
       <header class="adm-topbar">
         <div class="adm-topbar-start">
           <button type="button" class="soft btn-icon adm-burger" id="admBurger" aria-label="${label("menu")}">${icon("menu")}</button>
@@ -803,28 +807,50 @@ async function adminBody() {
             searchQ = "";
             page = 0;
             renderAdmin();
-          })}>${label(s || "filterAll")}</button>`,
+          })}>${label(s === "banned" ? "blocked" : s || "filterAll")}</button>`,
       )
       .join("")}</div>
-      <div class="toolbar"><input id="adminFilterSearch" class="toolbar-search" placeholder="${label("searchUsers")}" value="${esc(searchQ)}">${btn("search", () => {
+      <div class="toolbar"><input id="adminFilterSearch" class="toolbar-search" aria-label="${label("searchUsers")}" placeholder="${label("searchUsers")}" value="${esc(searchQ)}">${btn("orderSearch", () => {
         searchQ = $("#adminFilterSearch")?.value.trim() || "";
         page = 0;
         renderAdmin();
       }, "soft btn-sm")}</div>
-      <div class="card">${
+      <div class="card${items.length ? " users-card" : ""}">${
         items.length
-          ? `<div class="table-wrap"><table><thead><tr><th>${label("user")}</th><th>ID</th><th>${label("balance")}</th><th>${label("activeSubs")}</th><th>${label("status")}</th><th>${label("actions")}</th></tr></thead><tbody>${items
+          ? `<div class="table-wrap users-table-wrap"><table class="users-table" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">${label("user")}</th><th scope="col" role="columnheader">ID</th><th scope="col" role="columnheader">${label("balance")}</th><th scope="col" role="columnheader">${label("activeSubs")}</th><th scope="col" role="columnheader">${label("status")}</th><th scope="col" role="columnheader">${label("actions")}</th></tr></thead><tbody role="rowgroup">${items
               .map(
-                (x) => `<tr>
-                  <td><strong>${esc(x.name)}</strong></td>
-                  <td class="mono ltr">${x.telegram_id}</td>
-                  <td>${money(x.balance)}</td>
-                  <td class="mono">${x.active_subs ?? 0}</td>
-                  <td>${status(x.banned ? "banned" : "active")}</td>
-                  <td><div class="cell-actions">
-                    ${btn("details", () => openUserDetail(x.telegram_id), "primary-soft btn-sm")}
-                    ${btn(x.banned ? "unban" : "ban", () => confirmDialog("confirm", () => write("ban", { telegram_id: x.telegram_id, banned: !x.banned }), !x.banned), x.banned ? "success btn-sm" : "danger btn-sm")}
-                  </div></td>
+                (x) => `<tr class="user-row" role="row">
+                  <td class="user-col-name" role="cell">
+                    <div class="user-identity">
+                      <span class="user-avatar${x.banned ? " is-banned" : ""}" aria-hidden="true">${esc(avatarChar(x.name))}</span>
+                      <div class="user-name-wrap">
+                        <strong class="user-name" title="${esc(x.name)}"><bdi>${esc(x.name)}</bdi></strong>
+                        <span class="user-sub-meta">${label("ordersCount")}: <b class="mono">${x.orders_count ?? 0}</b></span>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="user-col-id" role="cell">
+                    <span class="user-field-label" aria-hidden="true">${label("telegramId")}</span>
+                    <button type="button" class="id-pill mono ltr" data-copy-text="${x.telegram_id}" title="${label("copy")}">${x.telegram_id}</button>
+                  </td>
+                  <td class="user-col-balance" role="cell">
+                    <span class="user-field-label" aria-hidden="true">${label("balance")}</span>
+                    <span class="user-balance-val">${money(x.balance)}</span>
+                  </td>
+                  <td class="user-col-subs" role="cell">
+                    <span class="user-field-label" aria-hidden="true">${label("activeSubs")}</span>
+                    <span class="sub-count-pill mono${(x.active_subs ?? 0) > 0 ? " has-active" : ""}">${x.active_subs ?? 0}</span>
+                  </td>
+                  <td class="user-col-status" role="cell">
+                    <span class="user-field-label" aria-hidden="true">${label("status")}</span>
+                    ${status(x.banned ? "blocked" : "active")}
+                  </td>
+                  <td class="user-col-actions" role="cell">
+                    <div class="cell-actions">
+                      ${btn("details", () => openUserDetail(x.telegram_id), "primary-soft btn-sm")}
+                      ${btn(x.banned ? "unban" : "ban", () => confirmDialog("confirm", () => write("ban", { telegram_id: x.telegram_id, banned: !x.banned }), !x.banned), x.banned ? "success btn-sm" : "danger btn-sm")}
+                    </div>
+                  </td>
                 </tr>`,
               )
               .join("")}</tbody></table></div>`
@@ -884,6 +910,7 @@ async function adminBody() {
                     ${btn("edit", () => editor("plans", x), "primary-soft btn-sm")}
                     ${btn("duplicate", () => editor("plans", { ...x, id: undefined, name: x.name + " (Copy)" }), "soft btn-sm")}
                     ${btn(x.enabled ? "disable" : "enable", () => write("plan_toggle", { id: x.id, enabled: !x.enabled }), "soft btn-sm")}
+                    ${btn("delete", () => confirmDialog("deletePlanConfirm", () => write("plan_delete", { id: x.id }), true), "danger btn-sm")}
                   </div>
                 </div>`;
               })
@@ -904,6 +931,7 @@ async function adminBody() {
                     ${status(x.enabled ? "active" : "disabled")}
                     ${btn(x.enabled ? "disable" : "enable", () => write("category_toggle", { id: x.id, enabled: !x.enabled }), "soft btn-sm")}
                     ${btn("edit", () => editor("categories", x), "soft btn-sm")}
+                    ${btn("delete", () => confirmDialog("deleteCategoryConfirm", () => write("category_delete", { id: x.id }), true), "danger btn-sm")}
                   </div>
                 </div>`,
               )
@@ -1090,7 +1118,8 @@ async function openUserDetail(id) {
     <div class="ud-stat"><small>${label("joined")}</small><b>${fmtDate(u.created_at)}</b></div>
   </div>
   <div class="actions" style="margin-bottom:14px">
-    ${status(u.banned ? "banned" : "active")}
+    ${status(u.banned ? "blocked" : "active")}
+    <button type="button" class="id-pill mono ltr" data-copy-text="${u.telegram_id}" title="${label("copy")}">${u.telegram_id}</button>
     ${btn(u.banned ? "unban" : "ban", () => confirmDialog("confirm", () => write("ban", { telegram_id: u.telegram_id, banned: !u.banned }), !u.banned), u.banned ? "success btn-sm" : "danger btn-sm")}
     ${btn("adjust", () => show("adjust", form(input("delta", "amount", "", "number", true), (d) => write("adjust", { ...d, telegram_id: u.telegram_id, key: key() }))), "primary-soft btn-sm")}
     ${btn("directMessage", () => show("directMessage", form(input("body", "message", "", "textarea", true), (d) => write("message", { ...d, telegram_id: u.telegram_id }, false), "send")), "soft btn-sm")}

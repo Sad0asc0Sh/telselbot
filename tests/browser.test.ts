@@ -7,7 +7,7 @@ import { app } from "../src";
 import { adjust, place } from "../src/financial";
 import { hex, hmac } from "../src/core";
 import { links } from "../src/payments/fulfill";
-import { required } from "../src/core";
+import { required, user } from "../src/core";
 import { processUpdate } from "../src/telegram/bot";
 const browserPath =
   process.env.CHROME_PATH ||
@@ -255,6 +255,81 @@ it.skipIf(!existsSync(browserPath))(
       await p.locator("dialog [name=ids2]").first().check();
       await p.locator("dialog button[type=submit]").click();
       await p.getByText("New bundle").waitFor();
+
+      // Delete the newly created unused plan from UI and verify removal from DB.
+      const newPlanCard = p.locator(".grid .card").filter({ hasText: "New bundle" });
+      if (process.env.SCREENSHOTS) {
+        mkdirSync(".local", { recursive: true });
+        await p.screenshot({ path: ".local/admin-plans.png", fullPage: true });
+      }
+      await newPlanCard.getByRole("button", { name: "Delete", exact: true }).click();
+      await p.locator("dialog").getByRole("button", { name: "Yes", exact: true }).click();
+      await newPlanCard.waitFor({ state: "detached" });
+      expect(
+        await e.DB.prepare("SELECT id FROM plans WHERE name='New bundle'").first(),
+      ).toBeNull();
+
+      // Create and delete an empty category from UI and verify removal from DB.
+      await p.locator("aside").getByText("Categories", { exact: true }).click();
+      await p.getByText("Add", { exact: true }).click();
+      await p.fill("dialog [name=name]", "Temp category");
+      await p.locator("dialog button[type=submit]").click();
+      const tempCatRow = p.locator(".card .row").filter({ hasText: "Temp category" });
+      await tempCatRow.waitFor();
+      if (process.env.SCREENSHOTS)
+        await p.screenshot({ path: ".local/admin-categories.png", fullPage: true });
+      await tempCatRow.getByRole("button", { name: "Delete", exact: true }).click();
+      await p.locator("dialog").getByRole("button", { name: "Yes", exact: true }).click();
+      await tempCatRow.waitFor({ state: "detached" });
+      expect(
+        await e.DB.prepare("SELECT id FROM categories WHERE name='Temp category'").first(),
+      ).toBeNull();
+
+      // Verify Users section UI/UX at both mobile (382px) and desktop (1280px) with 10-digit IDs.
+      await user(e, 5738074222, "Sara");
+      await user(e, 5732810399, "Ali");
+      await p.selectOption("#lang", "fa");
+      await p.setViewportSize({ width: 382, height: 760 });
+      await p.locator("#admBurger").click();
+      await p.locator("aside").getByText("کاربران", { exact: true }).click();
+      const saraRow = p.locator(".users-table tbody tr").filter({ hasText: "Sara" });
+      await saraRow.waitFor();
+      if (process.env.SCREENSHOTS)
+        await p.screenshot({ path: ".local/admin-users-mobile.png", fullPage: true });
+      expect(await p.locator(".seg-tabs button").nth(2).innerText()).toBe("مسدود");
+      expect(
+        await p
+          .locator("html")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+      const mobileCheck = await saraRow.evaluate((row) => {
+        const rr = row.getBoundingClientRect();
+        const idRect = row.querySelector(".id-pill")!.getBoundingClientRect();
+        const btns = [...row.querySelectorAll(".cell-actions button")].map((b) =>
+          b.getBoundingClientRect(),
+        );
+        return {
+          idHeight: idRect.height,
+          buttonsInside: btns.every(
+            (b) => b.left >= rr.left - 1 && b.right <= rr.right + 1,
+          ),
+        };
+      });
+      expect(mobileCheck.idHeight).toBeLessThan(42);
+      expect(mobileCheck.buttonsInside).toBe(true);
+      await p.setViewportSize({ width: 1280, height: 800 });
+      if (process.env.SCREENSHOTS)
+        await p.screenshot({ path: ".local/admin-users-desktop.png", fullPage: true });
+      expect(
+        await p
+          .locator("html")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+      const desktopCheck = await saraRow.evaluate((row) => ({
+        idHeight: row.querySelector(".id-pill")!.getBoundingClientRect().height,
+      }));
+      expect(desktopCheck.idHeight).toBeLessThan(42);
+
       await Promise.allSettled(tasks);
       expect(errors).toEqual([]);
     } finally {
