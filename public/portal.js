@@ -199,13 +199,13 @@ document.querySelector("#btnToggleCfg")?.addEventListener("click", () => {
 
 // Click delegation: mobile bottom nav, desktop tabs, OS tabs, copy, copy-all, QR
 document.addEventListener("click", async (e) => {
-  // Leave navigation to the browser. If Telegram ignores the draft, the
-  // customer can return and copy precisely the command they selected.
+  // Keep the equivalent manual command available if the client loses
+  // the start parameter. Never intercept navigation to Telegram.
   const action = e.target.closest('a[aria-describedby="command-hint"]');
   if (action) {
     const fallback = document.querySelector("#command-copy");
     if (fallback) {
-      const command = new URL(action.href).searchParams.get("text");
+      const command = action.title;
       fallback.querySelector("code").textContent = command;
       fallback.querySelector("button").dataset.copyVal = command;
       fallback.hidden = false;

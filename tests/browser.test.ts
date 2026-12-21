@@ -334,14 +334,14 @@ it.skipIf(!existsSync(browserPath))(
         ]);
         expect(request.method()).toBe("GET");
         expect(request.headers().referer).toBeUndefined();
-        expect(request.url()).toBe("https://t.me/samplebot?text=" + encodeURIComponent(command));
+        expect(request.url()).toBe("https://t.me/samplebot?start=" + action + "_" + order.id);
         expect(mock.calls).toHaveLength(count);
         expect(await p.locator("#command-copy code").innerText()).toBe(command);
         expect(await p.locator("#command-copy button").getAttribute("data-copy-val")).toBe(command);
         expect(await p.locator("html").getAttribute("data-vibrated")).toBeNull();
       };
       await p.goto(e.PUBLIC_URL + "/s/" + sub.sub_token + "?view=page");
-      expect(await p.locator("#command-hint").innerText()).toContain("ارسال");
+      expect(await p.locator("#command-hint").innerText()).toContain("شروع");
       expect(await p.locator("#command-copy").isVisible()).toBe(false);
       await clickCommand(".action-card.renew", "renew");
       await clickCommand(".promo-btn:not(.primary)", "support");
@@ -389,7 +389,7 @@ it.skipIf(!existsSync(browserPath))(
       expect(await p.locator("html").getAttribute("data-vibrated")).toBeNull();
       await p.setViewportSize({ width: 1280, height: 800 });
       await p.goto(alias + "?lang=en");
-      expect(await p.locator("#command-hint").innerText()).toContain("Send");
+      expect(await p.locator("#command-hint").innerText()).toContain("Start");
       if (process.env.SCREENSHOTS)
         await p.locator(".promo-card").screenshot({ path: ".local/portal-commands-en.png" });
       await clickCommand(".footer-links a:first-child", "renew");

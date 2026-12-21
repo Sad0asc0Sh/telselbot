@@ -504,8 +504,8 @@ const text: Record<string, [string, string]> = {
   dnsEndpointsTitle: ["نشانی‌های اتصال DNS", "DNS connection endpoints"],
   promoCta: ["نیاز به خرید یا تمدید اشتراک دارید؟", "Need to renew or get help with your plan?"],
   sendBotCommand: [
-    "وقتی چت ربات باز شد، روی «ارسال» بزنید.",
-    "Tap Send when the bot chat opens in Telegram.",
+    "اگر تلگرام دکمهٔ «شروع» (Start) را نشان داد، روی آن بزنید.",
+    "If Telegram shows a Start button, tap it to continue.",
   ],
   copyBotCommand: [
     "برای کپی فرمان روی دکمه بزنید و آن را در چت ربات بفرستید.",

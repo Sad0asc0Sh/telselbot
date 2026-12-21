@@ -63,10 +63,11 @@ export function telegramAction(
 ) {
   if (id !== undefined && !ref.test(id)) return null;
   const text = "/" + command + (id ? " " + id : "");
+  const payload = id ? command + "_" + id : command;
   return {
     text,
     url: bot && botName.test(bot)
-      ? "https://t.me/" + bot + "?text=" + encodeURIComponent(text)
+      ? "https://t.me/" + bot + "?start=" + payload
       : "",
   };
 }
@@ -83,10 +84,10 @@ export function commandAction(text: string, bot: string | undefined) {
     if (/^pair_[A-Za-z0-9_-]{24}$/.test(arg || ""))
       return "pairInfo:" + arg!.slice(5);
     // Split only the action prefix so embedded underscores remain in the ID.
-    const legacy = /^(renew|support)_(.*)$/.exec(arg || "");
-    if (legacy)
-      return !extra && ref.test(legacy[2])
-        ? legacy[1] + ":" + legacy[2]
+    const scoped = /^(renew|support)_(.*)$/.exec(arg || "");
+    if (scoped)
+      return !extra && ref.test(scoped[2])
+        ? scoped[1] + ":" + scoped[2]
         : "unavailable";
     if (arg === "acct") return "acct";
     if (arg && Object.hasOwn(customerCommands, arg))

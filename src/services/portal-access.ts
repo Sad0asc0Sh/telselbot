@@ -91,8 +91,8 @@ export async function portalLoginView(c: C, alias: string, failed = false) {
   const s = await settings(c.env);
   const services = telegramAction(await resolveBotUsername(c.env, s), "services");
   const recovery = services?.url
-    ? `<a href="${services.url}">سرویس‌های من در ربات</a> و فرمان <bdi>/services</bdi> را بفرستید`
-    : "«سرویس‌های من» در ربات یا فرمان /services";
+    ? `<a href="${services.url}">سرویس‌های من در ربات</a> را باز کنید و در صورت نمایش دکمهٔ «شروع» روی آن بزنید.`
+    : "در ربات فرمان <bdi>/services</bdi> را بفرستید.";
   return c.html(
     `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1"><title>ورود به پنل اشتراک</title>
@@ -110,7 +110,7 @@ export async function portalLoginView(c: C, alias: string, failed = false) {
   </form><p>درخواست به‌صورت خودکار به تلگرام صاحب اشتراک می‌آید. روی این دستگاه نیازی به تلگرام ندارید.</p>`
       : ""
   }
-  <p>برای پیداکردن آدرس اشتراک، به ${recovery} بروید.</p>
+  <p>برای پیداکردن آدرس اشتراک، ${recovery}</p>
   </main><script type="module" src="/portal.js"></script></body></html>`,
     failed ? 400 : 200,
   );

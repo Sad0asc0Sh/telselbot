@@ -91,15 +91,15 @@ it("uses the same scoped Telegram links on the portal, alias and raw profiles", 
       (m) => m[1],
     );
     expect(links.sort()).toEqual([
-      ...Array(3).fill(bot + "?text=%2Frenew%20" + o.id),
-      ...Array(2).fill(bot + "?text=%2Fsupport%20" + o.id),
+      ...Array(3).fill(bot + "?start=renew_" + o.id),
+      ...Array(2).fill(bot + "?start=support_" + o.id),
     ]);
     for (const link of links) {
-      expect(new URL(link).searchParams.get("text")).toMatch(/^\/(renew|support) /);
+      expect(new URL(link).searchParams.get("start")).toMatch(/^(renew|support)_[A-Za-z0-9_-]+$/);
       expect(link).not.toContain(path.slice(3));
     }
     expect((await req(page)).headers.get("support-url")).toBe(
-      bot + "?text=%2Fsupport%20" + o.id,
+      bot + "?start=support_" + o.id,
     );
   }
   await saveSettings(e, { dsub_support_url: "https://help.example/contact" });
@@ -114,9 +114,9 @@ it("can discover a missing bot username once without sending any messages", asyn
   const { e, req, path, o, mock } = await fixture();
   delete e.BOT_USERNAME;
   const html = await (await req(path + "?view=page")).text();
-  expect(html).toContain("https://t.me/samplebot?text=%2Frenew%20" + o.id);
+  expect(html).toContain("https://t.me/samplebot?start=renew_" + o.id);
   expect((await req(path)).headers.get("support-url")).toBe(
-    "https://t.me/samplebot?text=%2Fsupport%20" + o.id,
+    "https://t.me/samplebot?start=support_" + o.id,
   );
   expect(mock.calls.filter((c) => c.path.endsWith("/getMe"))).toHaveLength(1);
 });
@@ -135,7 +135,7 @@ it("round-trips actual browser links through the Telegram webhook exactly once",
   const page = await (await req(path + "?view=page")).text();
   const actions = new Set(
     Array.from(page.matchAll(/href="(https:\/\/t\.me\/[^"]+)"/g), (m) =>
-      new URL(m[1]).searchParams.get("text"),
+      new URL(m[1]).searchParams.get("start"),
     ),
   );
   expect(actions.size).toBe(2);
@@ -151,7 +151,7 @@ it("round-trips actual browser links through the Telegram webhook exactly once",
           message: {
             from: { id: 1 },
             chat: { id: 1 },
-            text: payload,
+            text: "/start " + payload,
           },
         }),
       });
@@ -160,10 +160,10 @@ it("round-trips actual browser links through the Telegram webhook exactly once",
     const message = mock.calls.at(-1)!.body;
     expect(message.text).toContain(o.id);
     expect(message.text).toContain(
-      payload?.startsWith("/renew ") ? "تمدید" : "پشتیبانی",
+      payload?.startsWith("renew_") ? "تمدید" : "پشتیبانی",
     );
     expect(message.reply_markup.inline_keyboard[0][0].callback_data).toBe(
-      payload?.startsWith("/renew ") ? "mode:" + o.id + ":incremental" : "ticket:0:" + o.id,
+      payload?.startsWith("renew_") ? "mode:" + o.id + ":incremental" : "ticket:0:" + o.id,
     );
     expect(message.disable_notification).toBe(true);
   }
@@ -351,10 +351,10 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect(portalHtml).toContain("vless://test");
   expect(portalHtml).not.toContain('id="telegram-handoff"');
   expect(portalHtml).toContain('class="promo-btn primary"');
-  expect(portalHtml).not.toContain("?start=");
+  expect(portalHtml).not.toContain("?text=");
   for (const action of ["renew", "support"]) {
     const command = "/" + action + " " + o.id;
-    expect(portalHtml).toContain('href="https://t.me/samplebot?text=' + encodeURIComponent(command) + '"');
+    expect(portalHtml).toContain('href="https://t.me/samplebot?start=' + action + "_" + o.id + '"');
     expect(portalHtml).toContain('title="' + command + '"');
   }
   const before = mock.calls.length;
@@ -390,24 +390,24 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect((await post({ mode: "pair-poll", ...second })).status).toBe(410);
 });
 
-it("uses command drafts for signed-out browsers and the configured recovery bot", async () => {
+it("uses Telegram deep links for signed-out browsers and the configured recovery bot", async () => {
   const { e, req, path, o } = await fixture();
   const page = await (await req(path + "?view=page")).text();
-  expect(page).toContain('href="https://t.me/samplebot?text=%2Frenew%20' + o.id + '"');
-  expect(page).toContain('href="https://t.me/samplebot?text=%2Fsupport%20' + o.id + '"');
+  expect(page).toContain('href="https://t.me/samplebot?start=renew_' + o.id + '"');
+  expect(page).toContain('href="https://t.me/samplebot?start=support_' + o.id + '"');
   expect(page).not.toContain('فرمان‌های دستی تلگرام');
   expect(page).not.toContain('id="telegram-handoff"');
-  expect(page).not.toContain("t.me/samplebot?start=");
+  expect(page).not.toContain("t.me/samplebot?text=");
   await run(e, "INSERT OR REPLACE INTO settings(key,value) VALUES('bot_username','customerbot')");
   await e.CACHE.delete("settings");
   e.BOT_USERNAME = "";
   const signIn = await (await req("/s/probeAbc123")).text();
-  expect(signIn).toContain('href="https://t.me/customerbot?text=%2Fservices"');
-  expect(signIn).toContain("<bdi>/services</bdi>");
+  expect(signIn).toContain('href="https://t.me/customerbot?start=services"');
+  expect(signIn).not.toContain("?text=");
   await saveSettings(e, { dsub_support_url: "https://support.example/help" });
   const updated = await (await req(path + "?view=page")).text();
   expect(updated).toContain("https://support.example/help");
-  expect(updated).not.toContain("?text=%2Fsupport");
+  expect(updated).not.toContain("?start=support_");
 });
 
 it("embeds portal logos, favicon, and subscription QR inline for reverse proxies", async () => {

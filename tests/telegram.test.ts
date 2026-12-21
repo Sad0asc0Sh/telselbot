@@ -65,20 +65,31 @@ async function subscriptions() {
   return { ...c, first, second };
 }
 
-it("preserves mixed case, hyphens and underscores in commands and old start payloads", () => {
+it("preserves mixed case, hyphens and underscores in Telegram deep links", () => {
   const id = "_A-b_Cd-e0_12345";
   const bot = "samplebot";
   for (const action of ["renew", "support"] as const) {
     const link = new URL(telegramAction(bot, action, id)!.url);
     const data = action + ":" + id;
-    expect(commandAction(link.searchParams.get("text")!, bot)).toBe(data);
-    expect(commandAction("/start " + action + "_" + id, bot)).toBe(data);
+    const payload = link.searchParams.get("start");
+    expect(payload).toBe(action + "_" + id);
+    expect(commandAction("/start " + payload, bot)).toBe(data);
+    expect(commandAction("/" + action + " " + id, bot)).toBe(data);
     expect(commandAction("/" + action + "@SampleBot  " + id, bot)).toBe(data);
     expect(commandAction("/" + action + "@OtherBot " + id, bot)).not.toBe(data);
     expect(commandAction("/start " + action + "_" + "a".repeat(65), bot)).toBe(
       "unavailable",
     );
   }
+});
+
+it("keeps links within Telegram limits and rejects malformed subscription IDs", () => {
+  const id = "a".repeat(47);
+  const link = telegramAction("samplebot", "support", id)!;
+  expect(new URL(link.url).searchParams.get("start")).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+  for (const invalid of ["", id + "x", "bad&start=admin", "a b", "bad:mode"])
+    expect(telegramAction("samplebot", "renew", invalid)).toBeNull();
+  expect(commandAction("/start services", "samplebot")).toBe("services");
 });
 
 it("opens only the requested subscription and waits for a payment callback", async () => {
