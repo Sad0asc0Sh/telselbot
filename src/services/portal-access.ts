@@ -217,7 +217,7 @@ async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, 
     action === "renew" ? a.subscription_id : undefined)?.text || command;
   const notice = (fa ? "فرمان از پنل اشتراک " : "Command from subscription portal ") +
     "<code>" + escHtml(a.alias) + "</code>: <code>" + escHtml(displayCommand) + "</code>";
-  const delivered = await send(e, a.telegram_id, notice + "\n\n" + card.text, card.buttons, undefined, { parse_mode: "HTML" })
+  const delivered = await send(e, a.telegram_id, notice + "\n\n" + card.text, card.buttons, undefined, { parse_mode: "HTML", silent: true })
     .then(() => true, () => false);
   // The bot already accepted the action. Navigate directly, without another portal screen.
   if (delivered) return c.redirect(link.url, 303);

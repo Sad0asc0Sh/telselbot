@@ -218,6 +218,7 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const prompts = () => mock.calls.filter((x) => x.path.endsWith("/sendMessage") && x.body.protect_content);
   expect(prompts()).toHaveLength(1);
   expect(prompts()[0].body.chat_id).toBe(1);
+  expect(prompts()[0].body).not.toHaveProperty("disable_notification");
   expect(prompts()[0].body.text).toContain("<code>" + code + "</code>");
   expect(prompts()[0].body.reply_markup.inline_keyboard[0][0].callback_data).toBe("pairOK:" + challenge);
   expect(JSON.stringify(prompts()[0])).not.toContain(proof);
@@ -273,6 +274,7 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect(await relay.text()).not.toContain("Continue in Telegram");
   const renewal = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && JSON.stringify(x.body).includes("mode:" + o.id + ":full"));
   expect(renewal?.body.chat_id).toBe(1);
+  expect(renewal?.body.disable_notification).toBe(true);
   expect(renewal?.body.text).toContain("<code>/renew " + o.id + "</code>");
   expect((await handoff("/renew other-subscription", true)).status).toBe(400);
   expect((await rows(e, "SELECT id FROM orders"))).toHaveLength(orderCount);
@@ -281,6 +283,7 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect(supportRelay.headers.get("Location")).toBe("https://t.me/samplebot");
   const support = mock.calls.findLast((x) => x.path.endsWith("/sendMessage"));
   expect(support?.body.chat_id).toBe(1);
+  expect(support?.body.disable_notification).toBe(true);
   expect(support?.body.text).toContain("<code>/support</code>");
   vi.stubGlobal("fetch", async (url: string, options?: RequestInit) =>
     new URL(url).hostname === "api.telegram.org"

@@ -63,6 +63,7 @@ export async function telegram<T = unknown>(
 export interface SendOptions {
   parse_mode?: "HTML" | null;
   protect_content?: boolean;
+  silent?: boolean;
   edit?: number;
   replyKeyboard?: "menu" | "step";
 }
@@ -94,6 +95,7 @@ export async function send(
           photo,
           ...(pm ? { parse_mode: pm } : {}),
           ...(opts.protect_content ? { protect_content: true } : {}),
+          ...(opts.silent ? { disable_notification: true } : {}),
           reply_markup: { inline_keyboard: kb },
         }
       : {
@@ -102,6 +104,7 @@ export async function send(
           text: text.slice(0, 4096),
           ...(pm ? { parse_mode: pm } : {}),
           ...(opts.protect_content && !isEdit ? { protect_content: true } : {}),
+          ...(opts.silent && !isEdit ? { disable_notification: true } : {}),
           link_preview_options: { is_disabled: true },
           // A reply keyboard sends visible text. URLs, web apps and
           // callback data belong only on the inline version.

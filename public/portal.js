@@ -11,7 +11,7 @@ if (handoffForm) {
     if (handoffOpeningLabel) {
       originalHandoffLabel = handoffOpeningLabel.textContent;
       handoffOpeningLabel.textContent = document.documentElement.lang === "fa"
-        ? "در حال باز کردن تلگرام…" : "Opening Telegram…";
+        ? "در حال ارسال درخواست به تلگرام…" : "Sending request to Telegram…";
     }
   });
   addEventListener("pageshow", () => {
