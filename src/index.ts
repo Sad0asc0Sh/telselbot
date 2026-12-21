@@ -13,6 +13,8 @@ import {
   required,
   rows,
   run,
+  subscriptionBase,
+  subscriptionUrls,
   type App,
   type Env,
 } from "./core";
@@ -333,6 +335,7 @@ app.get("/api/miniapp/me", async (c) => {
     theme: s.miniapp_theme || "clean-light",
     terms: on(s, "terms_enabled") ? s.terms_text : "",
     base: base(e),
+    subscription_base: subscriptionBase(e),
     min: +s.min_amount_wallet_topup,
     methods,
     card,
@@ -418,8 +421,8 @@ app.get("/api/miniapp/services/:id", async (c) => {
     price: plan.price,
     status: sub.status,
     trial: !!sub.trial,
-    url: base(e) + "/s/" + sub.sub_token,
-    portal_url: base(e) + "/s/" + sub.sub_token + "?view=page",
+    url: subscriptionUrls(e, sub.sub_token).raw,
+    portal_url: subscriptionUrls(e, sub.sub_token).page,
     shared,
     links: details,
   });

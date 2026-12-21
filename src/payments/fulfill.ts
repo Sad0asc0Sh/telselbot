@@ -6,7 +6,7 @@ import {
   required,
   run,
   random,
-  base,
+  subscriptionUrls,
   type Env,
   type Link,
   type Plan,
@@ -415,7 +415,7 @@ export async function notifyOrder(e: Env, o: Order) {
   }
   const { plan, targets } = JSON.parse(o.snapshot) as Snapshot;
   const sub = await service(e, o.subscription_id);
-  const url = base(e) + "/s/" + sub.sub_token;
+  const { raw: url, page: portalUrl } = subscriptionUrls(e, sub.sub_token);
   const hasDns = targets.some((x) => x.kind === "dn3-ui");
   const hasVpn = targets.some((x) => x.kind === "3x-ui");
   const protoLabel =
@@ -524,14 +524,14 @@ export async function notifyOrder(e: Env, o: Order) {
   }
   if (hasDns) body += `\n\n📡 ${escHtml(t.dnsHint)}`;
   const buttons: Button[][] = [
-    [urlBtn("🌐 " + t.subscription, url + "?view=page", "primary")],
+    [urlBtn("🌐 " + t.subscription, portalUrl, "primary")],
     [
       copyBtn("📋 " + t.copy, url),
       btn("📦 " + t.services, "service:" + sub.id),
     ],
   ];
   if (hasDns)
-    buttons.push([urlBtn("📡 " + t.activate, url + "?view=page", "success")]);
+    buttons.push([urlBtn("📡 " + t.activate, portalUrl, "success")]);
   return send(e, o.telegram_id, body, buttons, undefined, {
     parse_mode: "HTML",
   });

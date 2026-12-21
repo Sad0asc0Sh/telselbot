@@ -51,7 +51,7 @@ it("serves HTML, raw VPN app headers and registers only trusted CF-Connecting-IP
   );
   expect(raw.headers.get("profile-title")).toMatch(/^base64:/);
   expect(raw.headers.has("announce")).toBe(false);
-  expect(raw.headers.get("profile-web-page-url")).toBe(e.PUBLIC_URL + path);
+  expect(raw.headers.get("profile-web-page-url")).toBe(e.PUBLIC_URL + path + "?view=page");
   expect(atob(await raw.text())).toContain("vless://");
   const csrf = html.match(/name="csrf" content="([^"]+)"/)![1];
   const post = (origin: string, ip?: string) =>

@@ -8,6 +8,8 @@ export interface Env {
   ADMIN_PASSWORD: string;
   ENCRYPTION_KEY: string;
   PUBLIC_URL: string;
+  PORTAL_EDGE_ORIGIN?: string;
+  PORTAL_EDGE_SECRET?: string;
   BOT_USERNAME?: string;
   BACKUP_CHAT_ID?: string;
   AI?: {
@@ -130,6 +132,21 @@ export function https(value: string) {
 }
 export function base(e: Env) {
   return https(e.PUBLIC_URL);
+}
+// Subscription links may use the Iran ingress; app and webhook URLs must
+// continue using base(e). Invalid optional configuration keeps old URLs alive.
+export function subscriptionBase(e: Env) {
+  try {
+    const edge = https(e.PORTAL_EDGE_ORIGIN || "");
+    if (new URL(edge).origin === edge) return edge;
+  } catch {
+    // No valid separate HTTPS origin.
+  }
+  return base(e);
+}
+export function subscriptionUrls(e: Env, token: string) {
+  const url = subscriptionBase(e) + "/s/" + encodeURIComponent(token);
+  return { raw: url + "?raw=1", page: url + "?view=page" };
 }
 export function query(e: Env, sql: string, ...values: unknown[]) {
   return values.length ? e.DB.prepare(sql).bind(...values) : e.DB.prepare(sql);

@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { env } from "./env";
-import { user, required, rows, open, seal, https } from "../src/core";
+import { user, required, rows, open, seal, https, base, subscriptionUrls, type Env } from "../src/core";
 import { place, settle, adjust, type Draft } from "../src/financial";
 import { locale, updateLanguage, languages } from "../src/i18n";
 const d: Draft = {
@@ -70,4 +70,21 @@ it("uses the 16-language catalog with RTL and fallback", async () => {
   expect(l.dir).toBe("rtl");
   expect(l.t.buy).toBe("شراء");
   expect(l.t.wallet).toBe("Wallet");
+});
+
+
+it("subscription URLs keep the explicit ingress port without changing Worker URLs", () => {
+  const e = {
+    PUBLIC_URL: "https://worker.example",
+    PORTAL_EDGE_ORIGIN: "https://portal.example:2096",
+  } as Env;
+  expect(base(e)).toBe("https://worker.example");
+  expect(subscriptionUrls(e, "example-token")).toEqual({
+    raw: "https://portal.example:2096/s/example-token?raw=1",
+    page: "https://portal.example:2096/s/example-token?view=page",
+  });
+  for (const value of [undefined, "http://portal.example:2096", "https://portal.example:2096/path"]) {
+    expect(subscriptionUrls({ ...e, PORTAL_EDGE_ORIGIN: value }, "example-token").page)
+      .toBe("https://worker.example/s/example-token?view=page");
+  }
 });

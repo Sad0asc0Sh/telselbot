@@ -16,6 +16,7 @@ import {
   rate,
   required,
   seal,
+  subscriptionUrls,
   type App,
   type Env,
   type Link,
@@ -437,10 +438,7 @@ function portalEdge(c: C): { ip: string; origin: string } | null {
   const address = c.req.header("X-Telsel-Client-IP");
   if (key === undefined && address === undefined) return null;
 
-  const env = c.env as Env & {
-    PORTAL_EDGE_SECRET?: string;
-    PORTAL_EDGE_ORIGIN?: string;
-  };
+  const env = c.env;
   const secret = env.PORTAL_EDGE_SECRET || "";
   const origin = env.PORTAL_EDGE_ORIGIN || "";
   check(
@@ -1210,8 +1208,8 @@ export async function portal(c: C) {
     c.req.query("raw") !== "1" &&
     browser(ua, c.req.header("accept") || "", c.req.query("view"));
   const [sub, s] = await Promise.all([subByToken(e, token), settings(e)]);
-  const url = (edge?.origin || base(e)) + "/s/" + token,
-    bot = s.bot_username || e.BOT_USERNAME;
+  const { raw: url, page: portalUrl } = subscriptionUrls(e, token);
+  const bot = s.bot_username || e.BOT_USERNAME;
   const support =
     s.dsub_support_url ||
     (bot ? "https://t.me/" + bot + "?start=support" : base(e));
@@ -1295,7 +1293,7 @@ export async function portal(c: C) {
       Object.entries(r.addresses).map(([k, v]) => k + " = " + v),
     );
     if (!parts.length && !addresses.length) return c.text(t.noDnsEndpoint, 503);
-    return rawResponse(parts, addresses, s, url, support, shared);
+    return rawResponse(parts, addresses, s, portalUrl, support, shared);
   }
   let detected = "";
   try {

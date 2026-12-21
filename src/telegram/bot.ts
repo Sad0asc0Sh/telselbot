@@ -12,6 +12,7 @@ import {
   required,
   rows,
   run,
+  subscriptionUrls,
   user,
   type Env,
   type User,
@@ -866,7 +867,7 @@ async function handle(
         `📊 <b>${escHtml(t.sharedQuota)}</b> · ${(qUsed / GiB).toFixed(2)} / ${limit(q.total, GiB)} GB${qBar}${q.status === "quotaExhausted" ? "\n⚠️ " + escHtml(t.quotaExhausted) : ""}`,
       );
     }
-    const url = base(e) + "/s/" + sub.sub_token;
+    const { raw: url, page: portalUrl } = subscriptionUrls(e, sub.sub_token);
     const plan = await one<{ name: string }>(
       e,
       "SELECT name FROM plans WHERE id=?",
@@ -879,7 +880,7 @@ async function handle(
     ].join("\n");
     const buttons: Button[][] = [
       [
-        urlBtn("🌐 " + t.subscription, url + "?view=page", "primary"),
+        urlBtn("🌐 " + t.subscription, portalUrl, "primary"),
         ...(sub.trial ? [] : [btn("🔄 " + t.renew, "renew:" + a, "success")]),
       ],
       [
@@ -887,7 +888,7 @@ async function handle(
         btn("🔍 " + t.inquiry, "inq:" + a),
       ],
       ...(ls.some((x) => x.kind === "dn3-ui")
-        ? [[urlBtn("📡 " + t.activate, url + "?view=page", "success")]]
+        ? [[urlBtn("📡 " + t.activate, portalUrl, "success")]]
         : []),
       ...(manage ? [[btn("🗑 " + t.delete, "askdel:" + a, "danger")]] : []),
     ];

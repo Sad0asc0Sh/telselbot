@@ -1828,7 +1828,7 @@ async function miniBody() {
                   <div class="line"><small class="muted">${fmtDate(o.created_at, true)} · ${label(o.method)}</small><div class="actions">
                     ${o.status === "pending" && o.checkout_url ? link("pay", o.checkout_url, "button btn-sm") : ""}
                     ${o.status === "pending" && o.method === "card" ? btn("sendReceipt", () => receiptForm({ ...o, ...(me.card || {}) }), "primary-soft btn-sm") : ""}
-                    ${o.sub_token ? link("viewService", me.base + "/s/" + o.sub_token + "?view=page", "button soft btn-sm") : ""}
+                    ${o.sub_token ? link("viewService", (me.subscription_base || me.base) + "/s/" + o.sub_token + "?view=page", "button soft btn-sm") : ""}
                   </div></div>
                 </div>`,
               )
