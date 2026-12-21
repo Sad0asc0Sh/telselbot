@@ -1,3 +1,19 @@
+const handoffForm = document.querySelector("#telegram-handoff");
+if (handoffForm) {
+  let handoffPending = false;
+  handoffForm.addEventListener("submit", (event) => {
+    if (handoffPending) { event.preventDefault(); return; }
+    handoffPending = true;
+    event.submitter?.setAttribute("aria-busy", "true");
+  });
+  addEventListener("pageshow", () => {
+    handoffPending = false;
+    document.querySelectorAll('[form="telegram-handoff"][aria-busy]').forEach(
+      (button) => button.removeAttribute("aria-busy"),
+    );
+  });
+}
+
 const pair = document.querySelector("#portal-pair");
 if (pair) {
   const status = pair.querySelector("#pair-status");

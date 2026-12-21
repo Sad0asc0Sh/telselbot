@@ -3,7 +3,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import qrcode from "qrcode-generator";
 import { settings } from "../config/settings-schema";
 import { redeemPair, startPair } from "./portal-pair";
-import { btn, send } from "../telegram/api";
+import { btn, escHtml, send } from "../telegram/api";
 import { telegramAction } from "../telegram/commands";
 import { renewalCard, supportCard } from "../telegram/cards";
 import { locale } from "../i18n";
@@ -191,8 +191,9 @@ function setPortalSession(c: C, alias: string, session: string) {
   });
 }
 
-async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, action: string) {
-  check(action === "renew" || action === "support", "invalid", 400);
+async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, command: string) {
+  check(command === "/renew" || command === "/support", "invalid", 400);
+  const action = command === "/renew" ? "renew" : "support";
   check(await portalSession(c, a), "auth", 403);
   const e = c.env;
   const [s, lang] = await Promise.all([settings(e), locale(e, a.lang)]);
@@ -212,17 +213,20 @@ async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, 
   } else {
     card = await supportCard(e, a.telegram_id, s, lang.t, fa);
   }
-  const delivered = await send(e, a.telegram_id, card.text, card.buttons, undefined, { parse_mode: "HTML" })
+  const displayCommand = telegramAction(s.bot_username || e.BOT_USERNAME, action,
+    action === "renew" ? a.subscription_id : undefined)?.text || command;
+  const notice = (fa ? "فرمان از پنل اشتراک " : "Command from subscription portal ") +
+    "<code>" + escHtml(a.alias) + "</code>: <code>" + escHtml(displayCommand) + "</code>";
+  const delivered = await send(e, a.telegram_id, notice + "\n\n" + card.text, card.buttons, undefined, { parse_mode: "HTML" })
     .then(() => true, () => false);
-  const msg = delivered ? (fa ? "گزینه‌ها به ربات ارسال شدند." : "The options were sent to the bot.")
+  const msg = delivered ? (fa ? "ربات گزینه‌های این فرمان را در گفت‌وگو فرستاد." : "The bot sent the options for this command in your chat.")
     : (fa ? "ارسال خودکار تأیید نشد. تلگرام را باز کنید و فرمان زیر را بفرستید."
       : "Delivery was not confirmed. Open Telegram and send the command below.");
-  const command = action === "renew" && /^[A-Za-z0-9_-]{1,50}$/.test(a.subscription_id) ? "/renew " + a.subscription_id : "/" + action;
   return c.html(`<!doctype html><html lang="${fa ? "fa" : "en"}" dir="${fa ? "rtl" : "ltr"}">
     <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${fa ? "ادامه در تلگرام" : "Continue in Telegram"}</title>
     <style>body{font:1rem system-ui;max-width:28rem;margin:12vh auto;padding:1rem}a{display:block;margin:1rem 0}</style>
-    <main><p>${msg}</p>${delivered ? "" : `<p><bdi>${command}</bdi></p>`}
+    <main><p>${msg}</p><p><bdi>${escHtml(displayCommand)}</bdi></p>
     <a href="${link.url}">${fa ? "باز کردن تلگرام" : "Open Telegram"}</a>
     <a href="${path(a.alias)}">${fa ? "بازگشت به پنل" : "Back to portal"}</a></main></html>`, delivered ? 200 : 502);
 }
@@ -255,7 +259,12 @@ export async function portalAccessPost(
     await rate(e, "portal:ip:" + (await digest(e, "ip", ip)), 25, 60);
   const a = await aliasAccess(e, alias);
   if (!a) return portalLoginView(c, alias, true);
-  if (mode === "telegram") return handoff(c, a, body.get("action") || "");
+  if (mode === "telegram") {
+    // Accept old tabs without accepting a subscription ID from the browser.
+    const previous = body.get("action");
+    const command = body.get("command") || (previous ? "/" + previous : "");
+    return handoff(c, a, command);
+  }
   const now = Date.now();
   if (mode === "pair" || mode === "pair-poll") {
     check(portalPasswordEnabled(e), "missing", 404);

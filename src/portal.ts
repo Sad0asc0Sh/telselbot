@@ -608,7 +608,7 @@ function renderPortalPage(opts: {
   const isFa = lang.code === "fa";
   const actionButton = (kind: "renew" | "support", css: string, inner: string) =>
     telegramHandoff && (kind === "renew" ? renewCommand : supportCommand)
-      ? `<button type="submit" form="telegram-handoff" name="action" value="${kind}" class="${css}">${inner}</button>`
+      ? `<button type="submit" form="telegram-handoff" name="command" value="/${kind}" class="${css}">${inner}</button>`
       : `<a href="${esc(kind === "renew" ? renew : support)}" class="${css}">${inner}</a>`;
   const renewButton = (css: string, labelClass = "") => actionButton("renew", css, I.renew + `<span class="${labelClass}">${esc(t.renewSub)}</span>`);
   const supportButton = (css: string, labelClass = "") => actionButton("support", css, I.send + `<span class="${labelClass}">${esc(t.support)}</span>`);

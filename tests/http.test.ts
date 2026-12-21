@@ -257,24 +257,30 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   const portalHtml = await page.text();
   expect(portalHtml).toContain("vless://test");
   expect(portalHtml).toContain('id="telegram-handoff"');
+  expect(portalHtml).toContain('name="command" value="/renew"');
+  expect(portalHtml).toContain('name="command" value="/support"');
   expect(portalHtml).not.toContain("t.me/samplebot?text=");
   const handoff = (action: string, authorized: boolean, origin = e.PORTAL_EDGE_ORIGIN) => req(alias + "/access", {
     method: "POST", headers: { ...edge, Origin: origin!, ...(authorized ? { Cookie: cookie } : {}) },
-    body: new URLSearchParams({ mode: "telegram", action }),
+    body: new URLSearchParams({ mode: "telegram", command: action }),
   });
-  expect((await handoff("renew", false)).status).toBe(403);
-  expect((await handoff("renew", true, "https://untrusted.example")).status).toBe(403);
+  expect((await handoff("/renew", false)).status).toBe(403);
+  expect((await handoff("/renew", true, "https://untrusted.example")).status).toBe(403);
   const orderCount = (await rows(e, "SELECT id FROM orders")).length;
-  const relay = await handoff("renew", true);
+  const relay = await handoff("/renew", true);
   expect(relay.status).toBe(200);
   const relayPage = await relay.text();
   expect(relayPage).toContain('href="https://t.me/samplebot"');
   expect(relayPage).not.toContain("?text=");
   const renewal = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && JSON.stringify(x.body).includes("mode:" + o.id + ":full"));
   expect(renewal?.body.chat_id).toBe(1);
+  expect(renewal?.body.text).toContain("<code>/renew " + o.id + "</code>");
+  expect((await handoff("/renew other-subscription", true)).status).toBe(400);
   expect((await rows(e, "SELECT id FROM orders"))).toHaveLength(orderCount);
-  expect((await handoff("support", true)).status).toBe(200);
-  expect(mock.calls.findLast((x) => x.path.endsWith("/sendMessage"))?.body.chat_id).toBe(1);
+  expect((await handoff("/support", true)).status).toBe(200);
+  const support = mock.calls.findLast((x) => x.path.endsWith("/sendMessage"));
+  expect(support?.body.chat_id).toBe(1);
+  expect(support?.body.text).toContain("<code>/support</code>");
 
   expect((await req(path + "?view=page", { headers: edge })).headers.get("Location")).toBe(alias);
   const raw = await req(path + "?raw=1", { headers: edge });
