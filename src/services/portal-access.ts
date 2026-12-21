@@ -4,6 +4,7 @@ import qrcode from "qrcode-generator";
 import { settings } from "../config/settings-schema";
 import { redeemPair, startPair } from "./portal-pair";
 import { btn, send } from "../telegram/api";
+import { telegramDraft } from "../telegram/commands";
 import {
   check,
   equal,
@@ -87,11 +88,10 @@ export async function portalSession(c: C, a: Access) {
 
 export function portalLoginView(c: C, alias: string, failed = false) {
   const root = path(alias); // Alias is constrained to the safe route alphabet.
-  const bot = c.env.BOT_USERNAME;
-  const recovery =
-    bot && /^[A-Za-z0-9_]+$/.test(bot)
-      ? `<a href="https://t.me/${bot}?start=services">سرویس‌های من در ربات</a>`
-      : "«سرویس‌های من» در ربات";
+  const services = telegramDraft(c.env.BOT_USERNAME, "services");
+  const recovery = services
+    ? `<a href="${services.url}">سرویس‌های من در ربات</a> (اگر فرمان وارد نشد، <bdi>/services</bdi> را بفرستید)`
+    : "«سرویس‌های من» در ربات یا فرمان /services";
   return c.html(
     `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1"><title>ورود به پنل اشتراک</title>

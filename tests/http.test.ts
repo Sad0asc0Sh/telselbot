@@ -277,3 +277,19 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   await approve(1, second.challenge);
   expect((await post({ mode: "pair-poll", ...second })).status).toBe(410);
 });
+
+it("uses distinct Telegram command drafts for renew, support and My Services", async () => {
+  const { e, req, path, o } = await fixture();
+  const page = await (await req(path + "?view=page")).text();
+  expect(page).toContain("https://t.me/samplebot?text=" + encodeURIComponent("/renew " + o.id));
+  expect(page).toContain('data-copy-val="/renew ' + o.id + '"');
+  expect(page).toContain("https://t.me/samplebot?text=%2Fsupport");
+  expect(page).not.toContain("?start=renew_");
+  expect(page).not.toContain("?start=support");
+  const signIn = await (await req("/s/probeAbc123")).text();
+  expect(signIn).toContain("https://t.me/samplebot?text=%2Fservices");
+  await saveSettings(e, { dsub_support_url: "https://support.example/help" });
+  const updated = await (await req(path + "?view=page")).text();
+  expect(updated).toContain("https://support.example/help");
+  expect(updated).not.toContain("?text=%2Fsupport");
+});

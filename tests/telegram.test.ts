@@ -291,3 +291,38 @@ it("separates the short browser address from the VPN import URL and retires the 
   expect(JSON.stringify(buttons)).not.toContain('"pw:');
   expect((await click("pw:" + order.id)).text).toContain("ورود با رمز حذف شد");
 });
+
+it("uses explicit commands for renewal and still accepts previously sent start links", async () => {
+  const { e, send, calls } = chat();
+  const { checkout } = await import("../src/payments");
+  await seed(e);
+  await adjust(e, 1, 200, "renew-fixture");
+  const order = await checkout(e, 1, { plan: 1, method: "wallet", key: "renew-command" });
+  const opts = (message: any) => (message.reply_markup?.inline_keyboard || [])
+    .flat().map((item: Button) => item.callback_data).filter((item: string) => item?.startsWith("mode:"));
+  const typed = await send("/renew " + order.id);
+  expect(opts(typed)).toEqual(["incremental", "full", "carry"].map((mode) => "mode:" + order.id + ":" + mode));
+  expect(opts(await send("/start renew_" + order.id))).toEqual(opts(typed));
+  expect(opts(await send("/renew@samplebot   " + order.id))).toEqual(opts(typed));
+  expect(opts(await send("/renew " + order.id, 2))).toEqual([]);
+  const listed = await send("/renew");
+  expect(listed.reply_markup.inline_keyboard.flat()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ callback_data: "renew:" + order.id }),
+  ]));
+  expect((await send("/renew bad:argument")).text).toContain("/renew");
+  const count = calls.length;
+  await send("/renew@anotherbot " + order.id);
+  expect(calls.slice(count).filter((entry) => entry.path.endsWith("/sendMessage"))).toHaveLength(0);
+});
+
+it("refreshes only command menus once and does not reset the Telegram webhook", async () => {
+  const { e, calls } = chat();
+  const { syncCommandMenus } = await import("../src/telegram/api");
+  await syncCommandMenus(e);
+  await syncCommandMenus(e);
+  const changes = calls.filter((x) => x.path.endsWith("/setMyCommands"));
+  expect(changes).toHaveLength(3);
+  for (const change of changes)
+    expect(change.body.commands.map((x: { command: string }) => x.command)).toContain("renew");
+  expect(calls.some((x) => x.path.endsWith("/setWebhook"))).toBe(false);
+});

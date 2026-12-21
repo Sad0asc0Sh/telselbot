@@ -47,7 +47,7 @@ import {
 } from "./services/backup";
 import { scheduled } from "./services/cron";
 import { messages, setTicketStatus, ticket } from "./services/tickets";
-import { btn, sendPhotoUpload, setup, telegram } from "./telegram/api";
+import { btn, sendPhotoUpload, setup, syncCommandMenus, telegram } from "./telegram/api";
 import { processUpdate, type Update } from "./telegram/bot";
 export const app = new Hono<App>();
 app.onError((err, c) => {
@@ -546,6 +546,7 @@ export default {
     if (ctrl.cron === "* * * * *") {
       ctx.waitUntil(expireIpLeases(e, ctrl.scheduledTime));
       ctx.waitUntil(pollQuotas(e, ctrl.scheduledTime));
+      if (Math.floor(ctrl.scheduledTime / 60000) % 5 === 0) ctx.waitUntil(syncCommandMenus(e));
     } else ctx.waitUntil(scheduled(e, ctrl.scheduledTime));
   },
 };

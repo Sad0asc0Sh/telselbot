@@ -1,3 +1,4 @@
+import { commandAction } from "./commands";
 import {
   audit,
   base,
@@ -208,39 +209,8 @@ async function handle(
       ? await keyboardAction(e, uid, text)
       : undefined;
   let data = cb?.data || tapped || "";
-  if (text.startsWith("/")) {
-    const [command, arg] = text.split(" ");
-    data =
-      command === "/start" && /^pair_[A-Za-z0-9_-]{24}$/.test(arg || "")
-        ? "pairInfo:" + arg!.slice(5)
-        : command === "/start" && arg?.startsWith("renew_")
-        ? "renew:" + arg.slice(6)
-        : command === "/start" && arg
-          ? (
-              {
-                support: "support",
-                buy: "buy",
-                services: "services",
-                wallet: "wallet",
-                trial: "trial",
-                language: "language",
-                acct: "acct",
-              } as Record<string, string>
-            )[arg] || "home"
-          : (
-              {
-                "/admin": "admin",
-                "/buy": "buy",
-                "/services": "services",
-                "/language": "language",
-                "/wallet": "wallet",
-                "/support": "support",
-                "/backup": "backup",
-                "/restore": "restore",
-                "/account": "acct",
-              } as Record<string, string>
-            )[command] || "home";
-  }
+  if (text.startsWith("/")) data = commandAction(text, s.bot_username || e.BOT_USERNAME);
+  if (data === "ignoreCommand") return;
   const [action, a, b] = data.split(":");
   const start = /^\/start(?:\s|$)/.test(text);
   const syncMenu = (labels: Settings) =>
@@ -738,6 +708,22 @@ async function handle(
       [],
       { nav: backTo("wallet", t.wallet) },
     );
+  }
+
+  if (action === "renewHelp") return say(isFa
+    ? "برای دیدن سرویس‌های قابل تمدید، فرمان /renew را بدون شناسه بفرستید."
+    : "Send /renew without an ID to list renewable services.");
+  if (action === "renewList") {
+    const services = await rows<{ id: string; name: string }>(e,
+      `SELECT s.id,p.name FROM subscriptions s JOIN plans p ON p.id=s.plan_id
+        JOIN orders o ON o.id=s.order_id
+        WHERE s.telegram_id=? AND s.status NOT IN ('deleted','processing')
+          AND p.trial=0 AND o.kind!='trial' ORDER BY s.created_at DESC LIMIT 35`, uid);
+    return say(services.length
+      ? (isFa ? "کدام سرویس را تمدید می‌کنید؟" : "Which service do you want to renew?")
+      : (isFa ? "سرویسی برای تمدید ندارید." : "You have no renewable services."),
+      services.map((service) => [btn(service.name, "renew:" + service.id)]),
+      { nav: backTo("services", t.services) });
   }
 
   if (action === "services" || action === "inspect") {

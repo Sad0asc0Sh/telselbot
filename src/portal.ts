@@ -36,6 +36,8 @@ import {
   aliasAccess, legacyPortalRedirect, portalAccessPost, portalLoginView, portalSession, shortAlias,
 } from "./services/portal-access";
 
+import { telegramDraft } from "./telegram/commands";
+
 type C = Context<App>;
 const b64 = (value: string) => encode(encoder.encode(value));
 const esc = (value: unknown) =>
@@ -562,6 +564,8 @@ function renderPortalPage(opts: {
   url: string;
   renew: string;
   support: string;
+  renewCommand?: string;
+  supportCommand?: string;
   csrfToken: string;
   shared?: Stats;
   hasVpn: boolean;
@@ -587,6 +591,8 @@ function renderPortalPage(opts: {
     url,
     renew,
     support,
+    renewCommand,
+    supportCommand,
     csrfToken,
     shared,
     hasVpn,
@@ -1068,6 +1074,12 @@ function renderPortalPage(opts: {
       <a href="${esc(support)}" class="promo-btn">${I.send}<span>${esc(t.support)}</span></a>
     </div>
   </section>
+  ${(renewCommand && !subTrial) || supportCommand ? `<details class="faq-card">
+    <summary>${isFa ? "اگر فرمان در تلگرام نمایش داده نشد" : "If Telegram did not fill in the command"}</summary>
+    <p>${isFa ? "فرمان درست را کپی کنید و در گفت‌وگو با ربات بفرستید." : "Copy the matching command and send it in the bot chat."}</p>
+    ${renewCommand && !subTrial ? `<button type="button" class="ip-copy-btn" data-copy-val="${esc(renewCommand)}">${I.copy} ${isFa ? "کپی فرمان تمدید" : "Copy renew command"}</button>` : ""}
+    ${supportCommand ? `<button type="button" class="ip-copy-btn" data-copy-val="${esc(supportCommand)}">${I.copy} ${isFa ? "کپی فرمان پشتیبانی" : "Copy support command"}</button>` : ""}
+  </details>` : ""}
 
   <section class="actions-grid">
     ${
@@ -1233,12 +1245,10 @@ export async function portal(c: C) {
   const { raw: url, page: legacyUrl } = subscriptionUrls(e, subToken);
   const portalUrl = legacy ? new URL("/s/" + legacy.alias, legacyUrl).href : legacyUrl;
   const bot = s.bot_username || e.BOT_USERNAME;
-  const support =
-    s.dsub_support_url ||
-    (bot ? "https://t.me/" + bot + "?start=support" : base(e));
-  const renew = bot
-    ? "https://t.me/" + bot + "?start=renew_" + sub.id
-    : base(e) + "/mini?renew=" + sub.id;
+  const supportDraft = s.dsub_support_url ? null : telegramDraft(bot, "support");
+  const renewDraft = telegramDraft(bot, "renew", sub.id);
+  const support = s.dsub_support_url || supportDraft?.url || base(e);
+  const renew = renewDraft?.url || base(e) + "/mini?renew=" + encodeURIComponent(sub.id);
   const [items, lang] = await Promise.all([
     links(e, sub.id),
     locale(e, c.req.query("lang") || sub.lang),
@@ -1335,6 +1345,8 @@ export async function portal(c: C) {
       url,
       renew,
       support,
+      renewCommand: renewDraft?.text,
+      supportCommand: supportDraft?.text,
       csrfToken: await csrf(e, session ? token + ":" + session : token),
       shared,
       hasVpn: items.some((l) => l.kind === "3x-ui"),

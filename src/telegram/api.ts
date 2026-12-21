@@ -1,6 +1,7 @@
-import { base, check, field, getKV, putKV, rows, type Env } from "../core";
+import { base, check, field, getKV, one, putKV, rows, run, type Env } from "../core";
 import { on, settings, type Settings } from "../config/settings-schema";
 import { dict } from "../i18n";
+import { commandMenu } from "./commands";
 export type ButtonStyle = "primary" | "success" | "danger";
 export interface Button {
   text: string;
@@ -211,6 +212,21 @@ export async function setMenuButton(
   if (chat) await putKV(e, key, value, 86400);
 }
 
+export async function syncCommandMenus(e: Env, force = false) {
+  if (!e.BOT_TOKEN) return;
+  const userFa = commandMenu("fa"), userEn = commandMenu("en"), adminCmds = commandMenu("fa", true);
+  const owner = /^\d+$/.test(e.OWNER_ID || "") ? Number(e.OWNER_ID) : null;
+  const key = "telegram-command-menu";
+  const signature = JSON.stringify([owner, userFa, userEn, adminCmds]);
+  if (!force && (await one<{ value: string }>(e, "SELECT value FROM jobs WHERE key=?", key))?.value === signature) return;
+  await Promise.all([
+    telegram(e, "setMyCommands", { commands: userFa }),
+    telegram(e, "setMyCommands", { commands: userEn, language_code: "en" }),
+    ...(owner ? [telegram(e, "setMyCommands", { commands: adminCmds, scope: { type: "chat", chat_id: owner } })] : []),
+  ]);
+  await run(e, "INSERT OR REPLACE INTO jobs(key,value) VALUES(?,?)", key, signature);
+}
+
 export async function setup(e: Env) {
   check(/^[A-Za-z0-9_-]{16,256}$/.test(field(e.WEBHOOK_SECRET, 256)), "setup");
   await telegram(e, "setWebhook", {
@@ -227,43 +243,12 @@ export async function setup(e: Env) {
   await setMenuButton(e, s, t);
   const adminIds = new Set(admins.map((a) => a.telegram_id));
   if (/^\d+$/.test(e.OWNER_ID)) adminIds.add(Number(e.OWNER_ID));
-  const userFa = [
-    { command: "start", description: "شروع و منوی اصلی" },
-    { command: "buy", description: "خرید سرویس" },
-    { command: "services", description: "سرویس‌های من" },
-    { command: "wallet", description: "کیف پول" },
-    { command: "support", description: "پشتیبانی" },
-    { command: "language", description: "تغییر زبان" },
-  ];
-  const userEn = [
-    { command: "start", description: "Start & main menu" },
-    { command: "buy", description: "Buy a plan" },
-    { command: "services", description: "My services" },
-    { command: "wallet", description: "Wallet" },
-    { command: "support", description: "Support" },
-    { command: "language", description: "Change language" },
-  ];
-  const adminCmds = [
-    ...userFa,
-    { command: "admin", description: "پنل مدیریت" },
-    { command: "backup", description: "پشتیبان‌گیری" },
-    { command: "restore", description: "بازیابی" },
-  ];
   await Promise.allSettled([
-    telegram(e, "setMyCommands", { commands: userFa }),
-    telegram(e, "setMyCommands", { commands: userEn, language_code: "en" }),
+    syncCommandMenus(e, true),
     // A private menu can only be set after the admin has opened the chat.
     ...Array.from(adminIds, (id) =>
       setMenuButton(e, s, t, { id, admin: true, force: true }),
     ),
-    ...(e.OWNER_ID && /^\d+$/.test(e.OWNER_ID)
-      ? [
-          telegram(e, "setMyCommands", {
-            commands: adminCmds,
-            scope: { type: "chat", chat_id: Number(e.OWNER_ID) },
-          }),
-        ]
-      : []),
   ]);
   await e.DB.prepare("INSERT OR REPLACE INTO settings VALUES('bot_username',?)")
     .bind(me.username)
