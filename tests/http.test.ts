@@ -261,8 +261,8 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect(portalHtml).toContain('name="command" value="/renew"');
   expect(portalHtml).toContain('name="command" value="/support"');
   expect(portalHtml).not.toContain("t.me/samplebot?text=");
-  const handoff = (action: string, authorized: boolean, origin = e.PORTAL_EDGE_ORIGIN) => req(alias + "/access", {
-    method: "POST", headers: { ...edge, Origin: origin!, ...(authorized ? { Cookie: cookie } : {}) },
+  const handoff = (action: string, authorized: boolean, origin = e.PORTAL_EDGE_ORIGIN, inline = false) => req(alias + "/access", {
+    method: "POST", headers: { ...edge, Origin: origin!, ...(authorized ? { Cookie: cookie } : {}), ...(inline ? { Accept: "application/json" } : {}) },
     body: new URLSearchParams({ mode: "telegram", command: action }),
   });
   expect((await handoff("/renew", false)).status).toBe(403);
@@ -285,6 +285,12 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
   expect(support?.body.chat_id).toBe(1);
   expect(support?.body.disable_notification).toBe(true);
   expect(support?.body.text).toContain("<code>/support</code>");
+  const inline = await handoff("/renew", true, e.PORTAL_EDGE_ORIGIN, true);
+  expect(inline.status).toBe(200);
+  expect(inline.headers.has("Location")).toBe(false);
+  expect(await inline.json()).toEqual({ delivered: true });
+  expect(mock.calls.findLast((x) => x.path.endsWith("/sendMessage"))?.body.disable_notification).toBe(true);
+
   vi.stubGlobal("fetch", async (url: string, options?: RequestInit) =>
     new URL(url).hostname === "api.telegram.org"
       ? Response.json({ ok: false }, { status: 502 })

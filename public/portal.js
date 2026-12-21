@@ -1,25 +1,53 @@
 const handoffForm = document.querySelector("#telegram-handoff");
-if (handoffForm) {
+const handoffStatus = document.querySelector("#telegram-handoff-status");
+if (handoffForm && handoffStatus) {
   let handoffPending = false;
-  let handoffOpeningLabel;
-  let originalHandoffLabel = "";
-  handoffForm.addEventListener("submit", (event) => {
-    if (handoffPending) { event.preventDefault(); return; }
-    handoffPending = true;
-    event.submitter?.setAttribute("aria-busy", "true");
-    handoffOpeningLabel = event.submitter?.querySelector("span");
-    if (handoffOpeningLabel) {
-      originalHandoffLabel = handoffOpeningLabel.textContent;
-      handoffOpeningLabel.textContent = document.documentElement.lang === "fa"
-        ? "در حال ارسال درخواست به تلگرام…" : "Sending request to Telegram…";
-    }
+  const msg = handoffStatus.querySelector("[data-handoff-message]");
+  const open = handoffStatus.querySelector("[data-handoff-open]");
+  const fa = document.documentElement.lang === "fa";
+  handoffStatus.querySelector("[data-handoff-close]").addEventListener("click", () => {
+    handoffStatus.hidden = true;
   });
-  addEventListener("pageshow", () => {
-    handoffPending = false;
-    if (handoffOpeningLabel) handoffOpeningLabel.textContent = originalHandoffLabel;
-    document.querySelectorAll('[form="telegram-handoff"][aria-busy]').forEach(
-      (button) => button.removeAttribute("aria-busy"),
-    );
+  handoffForm.addEventListener("submit", async (event) => {
+    const button = event.submitter;
+    if (!button || !["/renew", "/support"].includes(button.value)) return;
+    event.preventDefault();
+    if (handoffPending) return;
+
+    handoffPending = true;
+    button.setAttribute("aria-busy", "true");
+    open.hidden = true;
+    handoffStatus.hidden = false;
+    msg.textContent = fa ? "در حال ارسال درخواست…" : "Sending your request…";
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 18000);
+    try {
+      const response = await fetch(handoffForm.action, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        body: new URLSearchParams({ mode: "telegram", command: button.value }),
+        signal: abort.signal,
+        redirect: "error",
+      });
+      if (!response.ok || (await response.json()).delivered !== true)
+        throw new Error("Telegram delivery was not confirmed");
+      msg.textContent = fa ? "گزینه‌ها در ربات آماده‌اند." : "The options are ready in the bot.";
+      handoffStatus.hidden = false;
+      open.hidden = false;
+      // Do not rely on navigation after Android drops the original user gesture.
+      if (navigator.userActivation?.isActive && !document.hidden) location.assign(open.href);
+    } catch {
+      msg.textContent = fa
+        ? "ارسال تأیید نشد. اول چت ربات را بررسی کنید؛ اگر پیامی نیست دوباره امتحان کنید."
+        : "Delivery was not confirmed. Check the bot chat before retrying.";
+      handoffStatus.hidden = false;
+      open.hidden = false;
+    } finally {
+      clearTimeout(timeout);
+      handoffPending = false;
+      button.removeAttribute("aria-busy");
+    }
   });
 }
 

@@ -595,6 +595,7 @@ function renderPortalPage(opts: {
   renewCommand?: string;
   supportCommand?: string;
   telegramHandoff?: string;
+  telegramHandoffLink?: string;
   csrfToken: string;
   shared?: Stats;
   hasVpn: boolean;
@@ -623,6 +624,7 @@ function renderPortalPage(opts: {
     renewCommand,
     supportCommand,
     telegramHandoff,
+    telegramHandoffLink,
     csrfToken,
     shared,
     hasVpn,
@@ -1105,7 +1107,12 @@ function renderPortalPage(opts: {
   ${dnsCardsHtml}
   ${dnsRecords.length < dnsTotal ? `<div class="ip-status-banner alert">${I.warn}<span>${esc(t.dns)} · ${esc(t.offline)}</span></div>` : ""}
 
-  ${telegramHandoff ? `<form hidden id="telegram-handoff" action="${esc(telegramHandoff)}" method="post"><input type="hidden" name="mode" value="telegram"></form>` : ""}
+  ${telegramHandoff && telegramHandoffLink ? `<form hidden id="telegram-handoff" action="${esc(telegramHandoff)}" method="post"><input type="hidden" name="mode" value="telegram"></form>
+    <aside id="telegram-handoff-status" class="telegram-handoff-status" hidden>
+      <p role="status" data-handoff-message></p>
+      <a class="promo-btn primary" data-handoff-open href="${esc(telegramHandoffLink)}" hidden>${esc(isFa ? "باز کردن تلگرام" : "Open Telegram")}</a>
+      <button type="button" data-handoff-close aria-label="${esc(isFa ? "بستن" : "Dismiss")}">×</button>
+    </aside>` : ""}
   <section class="promo-card">
     <div class="promo-text">${s.dsub_notice ? esc(s.dsub_notice) : esc(t.promoCta)}</div>
     <div class="promo-buttons">
@@ -1388,6 +1395,7 @@ export async function portal(c: C) {
       renewCommand: renewDraft?.text,
       supportCommand: supportDraft?.text,
       telegramHandoff: session && (renewDraft || supportDraft) ? "/s/" + token + "/access" : undefined,
+      telegramHandoffLink: renewDraft?.url || supportDraft?.url,
       csrfToken: await csrf(e, session ? token + ":" + session : token),
       shared,
       hasVpn: items.some((l) => l.kind === "3x-ui"),

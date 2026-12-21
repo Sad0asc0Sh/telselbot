@@ -220,6 +220,8 @@ async function handoff(c: C, a: Access & { telegram_id: number; lang: string }, 
   const delivered = await send(e, a.telegram_id, notice + "\n\n" + card.text, card.buttons, undefined, { parse_mode: "HTML", silent: true })
     .then(() => true, () => false);
   // The bot already accepted the action. Navigate directly, without another portal screen.
+  if (c.req.header("Accept")?.includes("application/json"))
+    return c.json({ delivered }, delivered ? 200 : 502);
   if (delivered) return c.redirect(link.url, 303);
   const msg = fa
     ? "ارسال درخواست تأیید نشد. به پنل برگردید و دوباره امتحان کنید."

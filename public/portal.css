@@ -2525,3 +2525,26 @@ output {
 }
 
 button.footer-action { font: inherit; cursor: pointer; border: 0; background: transparent; }
+
+/* Keep mobile Telegram handoff status in the portal, above its bottom nav. */
+.telegram-handoff-status {
+  position: fixed;
+  inset-inline: 1rem;
+  bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
+  max-width: 28rem;
+  margin-inline: auto;
+  z-index: 120;
+  padding: 1rem 2.25rem 1rem 1rem;
+  background: #111e38;
+  color: #fff;
+  border: 1px solid #50638d;
+  border-radius: 1rem;
+  box-shadow: 0 8px 32px #0008;
+}
+.telegram-handoff-status[hidden], .telegram-handoff-status [hidden] { display: none; }
+.telegram-handoff-status p { margin: 0; line-height: 1.65; }
+.telegram-handoff-status a { margin-block-start: .55rem; }
+.telegram-handoff-status [data-handoff-close] {
+  position: absolute; inset-inline-start: .45rem; top: .4rem;
+  border: 0; background: transparent; color: inherit; font-size: 1.4rem; cursor: pointer;
+}
