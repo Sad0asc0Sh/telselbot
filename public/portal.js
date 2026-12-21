@@ -1,3 +1,30 @@
+const pair = document.querySelector("#portal-pair");
+if (pair) {
+  const status = pair.querySelector("#pair-status");
+  const payload = new URLSearchParams({
+    mode: "pair-poll", challenge: pair.dataset.challenge, proof: pair.dataset.browserSecret,
+  });
+  pair.removeAttribute("data-browser-secret");
+  const deadline = Date.now() + 5 * 60_000;
+  const expire = () => { status.textContent = "درخواست معتبر نیست یا منقضی شد. دوباره شروع کنید."; };
+  const poll = async () => {
+    if (Date.now() >= deadline) return expire();
+    try {
+      const response = await fetch(pair.dataset.action, {
+        method: "POST", body: payload, credentials: "same-origin",
+        cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000),
+      });
+      if (response.status === 200) {
+        const result = await response.json();
+        if (result.state === "ready") { location.replace(pair.dataset.done); return; }
+      }
+      if (response.status === 410 || response.status === 403) return expire();
+    } catch { /* Retry intermittent connectivity until the request expires. */ }
+    setTimeout(poll, document.hidden ? 7000 : 2500);
+  };
+  setTimeout(poll, 1500);
+}
+
 const resetForm = document.querySelector("#portal-reset");
 if (resetForm) {
   const reset = /^#reset=([A-Za-z0-9_-]{43})$/.exec(location.hash);

@@ -278,6 +278,7 @@ export async function scheduled(e: Env, now: number) {
     "DELETE FROM events WHERE key IN (SELECT key FROM events WHERE expires_at<? ORDER BY expires_at LIMIT 100)",
     now,
   );
+  await run(e, "DELETE FROM portal_pairings WHERE id IN (SELECT id FROM portal_pairings WHERE expires_at<=? ORDER BY expires_at LIMIT 200)", now);
   const s = await settings(e);
   if (await backups(e, s, now)) return;
   const job = Math.floor(now / 300000) % 4;

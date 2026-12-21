@@ -255,3 +255,67 @@ it("recovers a short portal through its Telegram owner without changing the VPN 
   expect((await access({ mode: "login", password: password2 })).status).toBe(303);
   expect((await shortPortal(e, o.id))!.url).toBe(a.url);
 });
+
+it("pairs a Windows browser to its Telegram owner without accepting the display code as a credential", async () => {
+  const { e, req, o, mock } = await fixture();
+  const { shortPortal } = await import("../src/services/portal-access");
+  const { processUpdate } = await import("../src/telegram/bot");
+  e.PORTAL_PASSWORDS = "1";
+  e.PORTAL_EDGE_ORIGIN = "https://portal.example:2096";
+  e.PORTAL_EDGE_SECRET = "c".repeat(64);
+  const alias = new URL((await shortPortal(e, o.id))!.url).pathname;
+  const edge = { "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET, "X-Telsel-Client-IP": "192.0.2.31" };
+  const post = (body: Record<string, string>, origin = e.PORTAL_EDGE_ORIGIN) => req(alias + "/access", {
+    method: "POST", headers: { ...edge, origin: origin! }, body: new URLSearchParams(body),
+  });
+  const start = async () => {
+    const r = await post({ mode: "pair" });
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    expect(html).toContain("data:image/gif");
+    return {
+      challenge: html.match(/data-challenge="([A-Za-z0-9_-]+)"/)![1],
+      proof: html.match(/data-browser-secret="([A-Za-z0-9_-]+)"/)![1],
+      code: html.match(/<strong dir="ltr">(\d{4})<\/strong>/)![1],
+    };
+  };
+  const { challenge, proof, code } = await start();
+  let update_id = 300;
+  const from = (id: number) => ({ id, first_name: "Test" });
+  const sendStart = (id: number, value: string) => processUpdate(e, {
+    update_id: ++update_id, message: { from: from(id), chat: { id }, text: "/start pair_" + value },
+  });
+  const approve = (id: number, value: string) => processUpdate(e, {
+    update_id: ++update_id, callback_query: {
+      id: String(update_id), from: from(id), data: "pairOK:" + value,
+      message: { from: from(100), chat: { id }, message_id: 12 },
+    },
+  });
+  const poll = { mode: "pair-poll", challenge, proof };
+  expect((await post(poll, "https://untrusted.example")).status).toBe(403);
+  expect((await post({ ...poll, proof: code })).status).toBe(410);
+  expect((await post(poll)).status).toBe(202);
+  await approve(2, challenge);
+  expect((await post(poll)).status).toBe(202);
+  await sendStart(1, challenge);
+  const message = mock.calls.findLast((x) => x.path.endsWith("/sendMessage") && x.body.protect_content);
+  expect(message?.body.text).toContain("<code>" + code + "</code>");
+  expect(message?.body.reply_markup.inline_keyboard[0][0].callback_data).toBe("pairOK:" + challenge);
+  expect(JSON.stringify(message)).not.toContain(proof);
+  expect((await post(poll)).status).toBe(202);
+  await approve(1, challenge);
+  expect((await post({ ...poll, proof: code })).status).toBe(410);
+  const responses = await Promise.all([post(poll), post(poll)]);
+  expect(responses.map((x) => x.status).sort()).toEqual([200, 410]);
+  const good = responses.find((x) => x.status === 200)!;
+  const cookie = good.headers.get("Set-Cookie")!.split(";")[0];
+  expect(good.headers.get("Set-Cookie")).toContain("HttpOnly");
+  const page = await req(alias, { headers: { ...edge, cookie } });
+  expect(await page.text()).toContain("vless://test");
+  expect(await (await req(alias, { headers: edge })).text()).not.toContain("vless://test");
+  expect((await post(poll)).status).toBe(410);
+  const second = await start();
+  await run(e, "UPDATE portal_pairings SET expires_at=0 WHERE id=?", second.challenge);
+  await approve(1, second.challenge);
+  expect((await post({ mode: "pair-poll", ...second })).status).toBe(410);
+});

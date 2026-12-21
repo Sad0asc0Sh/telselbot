@@ -42,7 +42,8 @@ import { ticket, messages, setTicketStatus } from "../services/tickets";
 import { options } from "../providers";
 import { sharedUsage, usage } from "../portal";
 import { metered } from "../services/quota";
-import { issuePortalLink, shortPortal } from "../services/portal-access";
+import { issuePortalLink, portalPasswordEnabled, shortPortal } from "../services/portal-access";
+import { approvePair, inspectPair } from "../services/portal-pair";
 import { GiB } from "../providers/threexui";
 import { GB } from "../providers/dn3ui";
 import {
@@ -210,7 +211,9 @@ async function handle(
   if (text.startsWith("/")) {
     const [command, arg] = text.split(" ");
     data =
-      command === "/start" && arg?.startsWith("renew_")
+      command === "/start" && /^pair_[A-Za-z0-9_-]{24}$/.test(arg || "")
+        ? "pairInfo:" + arg!.slice(5)
+        : command === "/start" && arg?.startsWith("renew_")
         ? "renew:" + arg.slice(6)
         : command === "/start" && arg
           ? (
@@ -753,6 +756,25 @@ async function handle(
       ]),
       { nav: person !== uid ? backTo("usr:" + person) : backTo("acct", t.accountHub) },
     );
+  }
+
+  if (action === "pairInfo" || action === "pairOK") {
+    check(portalPasswordEnabled(e), "missing", 404);
+    if (action === "pairInfo") {
+      const pair = await inspectPair(e, a, uid);
+      if (pair) return say(
+        isFa
+          ? `کد روی مرورگر: <code>${pair.display_code}</code>\nفقط اگر خودتان همین حالا در مرورگر درخواست دادید و کد یکی است، ورود را تأیید کنید.`
+          : `Browser code: <code>${pair.display_code}</code>\nApprove only if you started this login and the code matches.`,
+        [[btn(isFa ? "تأیید ورود" : "Approve sign-in", "pairOK:" + a, "success")]],
+        { fresh: true, protect_content: true, inline: true },
+      );
+    } else if (cb && (await approvePair(e, a, uid))) {
+      return say(isFa ? "ورود تأیید شد. به مرورگر برگردید." : "Sign-in approved. Return to your browser.");
+    }
+    return say(isFa
+      ? "درخواست برای این حساب نیست، منقضی شده یا قبلاً تأیید شده است."
+      : "This request is unavailable, expired, or already approved.");
   }
 
   if (action === "pw") {

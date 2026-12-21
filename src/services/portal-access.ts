@@ -1,5 +1,8 @@
 import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
+import qrcode from "qrcode-generator";
+import { settings } from "../config/settings-schema";
+import { redeemPair, startPair } from "./portal-pair";
 import {
   check,
   encoder,
@@ -149,6 +152,13 @@ export function portalLoginView(c: C, alias: string, failed = false) {
   input{border:1px solid #8795a9;border-radius:.5rem}p{line-height:1.6}</style></head>
   <body><main><h1>پنل اشتراک</h1><p>کد اشتراک: <bdi>${alias}</bdi></p>
   ${failed ? '<p role="alert">ورود انجام نشد. رمز را بررسی کنید یا از ربات لینک تازه بگیرید.</p>' : ""}
+  ${
+    portalPasswordEnabled(c.env)
+      ? `<form action="${root}/access" method="post">
+  <input type="hidden" name="mode" value="pair"><button type="submit">ورود با تأیید تلگرام</button>
+  </form>`
+      : ""
+  }
   <form id="portal-sign-in" action="${root}/access" method="post">
   <input type="hidden" name="mode" value="login">
   <label>رمز پنل <input type="password" name="password" required maxlength="128" autocomplete="current-password"></label>
@@ -158,10 +168,49 @@ export function portalLoginView(c: C, alias: string, failed = false) {
   <label>رمز جدید، حداقل ۱۵ کاراکتر <input type="password" name="password" required minlength="15" maxlength="128" autocomplete="new-password"></label>
   <label>تکرار رمز <input type="password" name="confirm" required minlength="15" maxlength="128" autocomplete="new-password"></label>
   <button type="submit">ذخیرهٔ رمز جدید</button></form>
-  <p>برای فعال‌سازی اولیه یا بازیابی، در ${recovery} سرویس را باز کنید و «فعال‌سازی یا بازیابی رمز» را بزنید.</p>
+  <p>اگر ورود با رمز را ترجیح می‌دهید، در ${recovery} سرویس را باز کنید و «فعال‌سازی یا بازیابی رمز» را بزنید.</p>
   </main><script type="module" src="/portal.js"></script></body></html>`,
     failed ? 400 : 200,
   );
+}
+
+async function pairView(c: C, a: Access) {
+  const s = await settings(c.env);
+  const bot = s.bot_username || c.env.BOT_USERNAME || "";
+  check(/^[A-Za-z0-9_]{5,32}$/.test(bot), "setup", 503);
+  const { challenge, browserSecret, code } = await startPair(
+    c.env,
+    a.subscription_id,
+  );
+  const root = path(a.alias);
+  const link = "https://t.me/" + bot + "?start=pair_" + challenge;
+  const qr = qrcode(0, "M");
+  qr.addData(link);
+  qr.make();
+  return c.html(`<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>تأیید ورود</title>
+    <style>body{font:1rem system-ui;background:#f3f6fc;color:#172338;margin:0;padding:1rem}
+    main{max-width:24rem;margin:6vh auto;background:white;padding:1.5rem;border-radius:1rem;text-align:center}
+    p{line-height:1.7}strong{font-size:2rem;letter-spacing:.25em}
+    img{display:block;margin:1rem auto}a{display:block;margin:.7rem} [hidden]{display:none}</style></head>
+    <body><main id="portal-pair" data-challenge="${challenge}" data-browser-secret="${browserSecret}" data-action="${root}/access" data-done="${root}">
+    <h1>تأیید ورود</h1><p>با گوشی کد QR را اسکن کنید. در ربات بررسی کنید عدد زیر یکی است، بعد «تأیید ورود» را بزنید.</p>
+    <strong dir="ltr">${code}</strong><img src="${qr.createDataURL(4, 16)}" alt="کد QR برای بازکردن درخواست در تلگرام">
+    <a href="${link}" target="_blank" rel="noopener noreferrer">باز کردن ربات (اگر روی همین دستگاه است)</a>
+    <p id="pair-status" aria-live="polite">منتظر تأیید در تلگرام… این درخواست ۵ دقیقه اعتبار دارد.</p>
+    <a href="${root}">بازگشت و شروع دوباره</a>
+    <noscript>برای دریافت تأیید ورود، جاوااسکریپت مرورگر باید فعال باشد.</noscript>
+    </main><script type="module" src="/portal.js"></script></body></html>`);
+}
+
+function setPortalSession(c: C, alias: string, session: string) {
+  setCookie(c, cookie, session, {
+    path: path(alias),
+    maxAge: sessionSeconds,
+    secure: true,
+    httpOnly: true,
+    sameSite: "Strict",
+  });
 }
 
 export async function portalAccessPost(
@@ -179,13 +228,33 @@ export async function portalAccessPost(
     "invalid",
     400,
   );
-  await rate(e, "portal:ip:" + (await digest(e, "ip", ip)), 25, 60);
-  const body = new URLSearchParams(await c.req.text());
+  const raw = await c.req.text();
+  check(raw.length <= 4096, "large", 413);
+  const body = new URLSearchParams(raw);
   const mode = body.get("mode"),
     password = body.get("password") || "";
+  if (mode !== "pair-poll")
+    await rate(e, "portal:ip:" + (await digest(e, "ip", ip)), 25, 60);
   const a = await aliasAccess(e, alias);
   if (!a) return portalLoginView(c, alias, true);
   const now = Date.now();
+  if (mode === "pair" || mode === "pair-poll") {
+    check(portalPasswordEnabled(e), "missing", 404);
+    if (mode === "pair") return pairView(c, a);
+    const session = random(32);
+    const outcome = await redeemPair(
+      e,
+      a.subscription_id,
+      body.get("challenge") || "",
+      body.get("proof") || "",
+      await digest(e, "session", session),
+      now + sessionSeconds * 1000,
+    );
+    if (outcome === "pending") return c.json({ state: "pending" }, 202);
+    if (outcome !== "ok") return c.json({ state: "expired" }, 410);
+    setPortalSession(c, alias, session);
+    return c.json({ state: "ready" });
+  }
   if (mode === "logout") {
     const hash = await portalSession(c, a);
     if (hash)
@@ -255,12 +324,6 @@ export async function portalAccessPost(
     );
   }
   if (changed !== 1) return portalLoginView(c, alias, true);
-  setCookie(c, cookie, session, {
-    path: path(alias),
-    maxAge: sessionSeconds,
-    secure: true,
-    httpOnly: true,
-    sameSite: "Strict",
-  });
+  setPortalSession(c, alias, session);
   return c.redirect(path(alias), 303);
 }
