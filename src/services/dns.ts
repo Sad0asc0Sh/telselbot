@@ -115,7 +115,7 @@ export async function activate(
   let lockKey: string | undefined;
   try {
     const now = Date.now();
-    const [link, account] = await Promise.all([
+    let [link, account] = await Promise.all([
       required<Link & { dns_ingress: string }>(e, sql, id, sub, now),
       required<Subscription>(e, "SELECT * FROM subscriptions WHERE id=?", sub),
     ]);
@@ -164,6 +164,25 @@ export async function activate(
         c.name === link.client_name &&
         (!link.external_client_id || String(c.id) === link.external_client_id),
     );
+    if (link.external_client_id && !own) {
+      // Never attach to a different client's ID or silently replace a disabled
+      // existing client. Only detach an identity confirmed absent by listClients.
+      check(!clients.some((c) => c.name === link.client_name), "conflict", 409);
+      check(trustedIngress, "dnsThroughPortal", 403);
+      await e.DB.batch([
+        query(
+          e,
+          "UPDATE subscription_links SET external_client_id=NULL,client_ip=NULL,status='pending_ip',ip_expires_at=0,ip_edge_verified=0,counter_bytes=0,quota_paused=0 WHERE id=?",
+          link.id,
+        ),
+        refreshStatus(e, sub),
+      ]);
+      // The cumulative meter and original plan expiry are intentionally retained.
+      link = {
+        ...link, external_client_id: null, client_ip: null, status: "pending_ip",
+        ip_expires_at: 0, counter_bytes: 0, quota_paused: 0,
+      };
+    }
     if (link.external_client_id)
       check(
         own &&

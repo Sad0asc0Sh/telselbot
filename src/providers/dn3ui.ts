@@ -117,6 +117,21 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   getClient(id: string) {
     return this.json<DnsClient>("/clients/" + encodeURIComponent(id));
   }
+  // A missing or reused native ID is not an outage. Treat it as missing only
+  // after the authenticated client listing succeeds and confirms the name is absent.
+  async linkedClient(id: string, name: string): Promise<DnsClient | null> {
+    try {
+      const client = await this.getClient(id);
+      if (client.name === name && String(client.id) === id) return client;
+    } catch {
+      // Distinguish a removed client from an upstream transport failure below.
+    }
+    const clients = await this.listClients();
+    const named = clients.filter((c) => c.name === name);
+    if (!named.length) return null;
+    check(named.length === 1 && String(named[0].id) === id, "conflict", 409);
+    return named[0];
+  }
   async createClient(input: DnsCreate) {
     const d: ClientInput = {
       ...input,
