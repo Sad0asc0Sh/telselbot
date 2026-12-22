@@ -239,13 +239,17 @@ it.skipIf(!existsSync(browserPath))(
         .getByText("Edit", { exact: true })
         .click();
       await p.fill('dialog [name="dns_public_dns"]', "9.9.9.10:5353");
+      await p.fill('dialog [name="dns_public_dot"]', "dns.dgkkala1.ir");
       await p.locator("dialog button[type=submit]").click();
       await p.locator("dialog").waitFor({ state: "hidden" });
       const panel = await required<{ dns_endpoints: string }>(
         e,
         "SELECT dns_endpoints FROM panels WHERE id=1",
       );
-      expect(JSON.parse(panel.dns_endpoints).dns).toBe("9.9.9.10:5353");
+      expect(JSON.parse(panel.dns_endpoints)).toMatchObject({
+        dns: "9.9.9.10:5353",
+        dot: "dns.dgkkala1.ir",
+      });
       await p.locator("aside").getByText("Plans", { exact: true }).click();
       await p.getByText("Add", { exact: true }).click();
       await p.fill("dialog [name=name]", "New bundle");

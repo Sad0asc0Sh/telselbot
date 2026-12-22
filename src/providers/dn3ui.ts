@@ -205,11 +205,23 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
 }
 const dnsProtocols = {
   dns: "",
-  dot: "tls:",
+  dot: "",
   doh: "https:",
   doq: "quic:",
 } as const;
 export type PublicDns = Partial<Record<keyof typeof dnsProtocols, string>>;
+function publicDomain(host: string) {
+  return (
+    host.length <= 253 &&
+    host.split(".").every((label) => label.length <= 63) &&
+    /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/i.test(
+      host,
+    ) &&
+    !/\.(?:localhost|local|internal|lan|home|test|invalid|example|onion)$/i.test(
+      host,
+    )
+  );
+}
 function publicHost(host: string) {
   if (/^\d+(\.\d+){3}$/.test(host)) {
     const [a, b, c] = host.split(".").map(Number);
@@ -228,12 +240,38 @@ function publicHost(host: string) {
   }
   if (host.startsWith("["))
     return /^\[[23][\da-f]{3}:/i.test(host) && !/^\[2001:db8:/i.test(host);
-  return (
-    /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i.test(host) &&
-    !/\.(?:localhost|local|internal|lan|home|test|invalid|example|onion)$/i.test(
-      host,
-    )
+  return publicDomain(host);
+}
+export function formatDot(value: string) {
+  return value
+    .trim()
+    .replace(/^tls:\/\//i, "")
+    .replace(/\/$/, "")
+    .replace(/:853$/, "")
+    .toLowerCase();
+}
+function normalizeDot(raw: string) {
+  const value = raw.trim();
+  const hadTls = /^tls:\/\//i.test(value);
+  const withoutScheme = hadTls ? value.slice(6) : value;
+  const stripped = hadTls ? withoutScheme.replace(/\/$/, "") : withoutScheme;
+  check(
+    !/\s|\\|[?#]/.test(value) && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(stripped),
+    "badDnsEndpoint",
   );
+  const [rawHost, rawPort] = stripped.split(":");
+  const host = rawHost.toLowerCase();
+  check(publicDomain(host), "badDnsEndpoint");
+  if (rawPort === undefined) return host;
+  const port = Number(rawPort);
+  check(
+    Number.isInteger(port) &&
+      port >= 1 &&
+      port <= 65535 &&
+      String(port) === rawPort,
+    "badDnsEndpoint",
+  );
+  return port === 853 ? host : `${host}:${port}`;
 }
 export function publicDns(input: unknown): PublicDns {
   check(
@@ -250,6 +288,10 @@ export function publicDns(input: unknown): PublicDns {
     check(typeof raw === "string" && raw.length <= 1000, "badDnsEndpoint");
     const value = raw.trim();
     if (!value) continue;
+    if (key === "dot") {
+      result.dot = normalizeDot(value);
+      continue;
+    }
     if (key === "dns" && /^[\da-f:]*:[\da-f:]*:[\da-f:]*$/i.test(value)) {
       let ip: string;
       try {
@@ -272,7 +314,7 @@ export function publicDns(input: unknown): PublicDns {
     } catch {
       throw new Problem("badDnsEndpoint");
     }
-    // Parse TLS/QUIC authorities with the standard host parser as well.
+    // Parse QUIC authorities with the standard host parser as well.
     let authority: URL;
     try {
       authority = new URL("https://" + url.host + "/");
@@ -305,7 +347,8 @@ export function endpoints(s: DnsSettings, ingress: PublicDns) {
   const out: Record<string, string> = {};
   if (ingress.dns && (enabled.has("udp") || enabled.has("tcp")))
     out.DNS = ingress.dns;
-  if (ingress.dot && enabled.has("dot")) out.DoT = ingress.dot;
+  const dot = ingress.dot ? formatDot(ingress.dot) : "";
+  if (dot && enabled.has("dot")) out.DoT = dot;
   if (ingress.doh && enabled.has("doh")) out.DoH = ingress.doh;
   if (ingress.doq && enabled.has("doq")) out.DoQ = ingress.doq;
   return out;

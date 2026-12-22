@@ -188,6 +188,45 @@ it("explains a missing public endpoint and excludes the panel's loopback address
   expect(body).not.toContain("127.0.0.1");
   expect(body).not.toContain("1153");
 });
+it("saves bare DoT hostnames and serves Private DNS format without tls://", async () => {
+  const { e, req, path, mock } = await fixture(false);
+  const orig = mock.api.getMockImplementation()!;
+  mock.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    if (String(input).endsWith("/api/v1/settings"))
+      return Response.json({
+        general: { domain: "127.0.0.1", port: 2053, whitelist: true },
+        server_ip: "127.0.0.1",
+        dns: {
+          listeners: [
+            { proto: "udp", enabled: true, port: 1153, ip: "127.0.0.1" },
+            { proto: "dot", enabled: true, port: 853 },
+          ],
+        },
+      });
+    return orig(input, options);
+  });
+  await adminWrite(e, "panels", {
+    id: 1,
+    name: "dn3-ui",
+    kind: "dn3-ui",
+    base_url: "https://dns.example/secret",
+    dns_endpoints: { dns: dnsIngress.dns, dot: "dns.dgkkala1.ir" },
+  });
+  const saved = await one<{ dns_endpoints: string }>(
+    e,
+    "SELECT dns_endpoints FROM panels WHERE id=1",
+  );
+  expect(JSON.parse(saved!.dns_endpoints)).toEqual({
+    dns: dnsIngress.dns,
+    dot: "dns.dgkkala1.ir",
+  });
+  const rawBody = await (await req(path.replace("/s/", "/sub/smart/"))).text();
+  expect(rawBody).toContain("DoT = dns.dgkkala1.ir");
+  expect(rawBody).not.toContain("tls://");
+  const html = await (await req(path + "?view=page&lang=en")).text();
+  expect(html).toContain("dns.dgkkala1.ir");
+  expect(html).not.toContain("tls://dns.dgkkala1.ir");
+});
 it("rejects missing secrets and deduplicates concurrent Telegram updates in D1", async () => {
   const e = env(),
     { calls } = panels(),

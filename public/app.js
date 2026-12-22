@@ -1162,6 +1162,11 @@ async function editor(k, x) {
   let panels = [];
   if (k === "panels") {
     const ingress = JSON.parse(x.dns_endpoints || "{}");
+    const dotIngress = String(ingress.dot || "")
+      .trim()
+      .replace(/^tls:\/\//i, "")
+      .replace(/\/$/, "")
+      .replace(/:853$/, "");
     html +=
       select("kind", "kind", ["3x-ui", "dn3-ui"], x.kind) +
       input("base_url", "baseUrl", x.base_url, "url", true, 'dir="ltr"') +
@@ -1172,7 +1177,7 @@ async function editor(k, x) {
       label("publicDnsHint") +
       "</p><div class='fields'>" +
       input("dns_public_dns", "DNS", ingress.dns, "text", false, 'dir="ltr"') +
-      input("dns_public_dot", "DoT", ingress.dot, "text", false, 'dir="ltr"') +
+      input("dns_public_dot", "DoT", dotIngress, "text", false, 'dir="ltr"') +
       input("dns_public_doh", "DoH", ingress.doh, "url", false, 'dir="ltr"') +
       input("dns_public_doq", "DoQ", ingress.doq, "text", false, 'dir="ltr"') +
       "</div></fieldset>" +

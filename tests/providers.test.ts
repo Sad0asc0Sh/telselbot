@@ -296,7 +296,7 @@ it("requires DNS enforcement and preserves disabled listener privacy", async () 
       },
     ),
   ).toEqual({
-    DoT: "tls://dns.example.net",
+    DoT: "dns.example.net",
     DoQ: "quic://dns.example.net:853",
   });
 });
@@ -313,6 +313,28 @@ it("accepts only public ingress addresses and never reads listener addresses for
     "1.1.1.1:0",
   ])
     expect(() => publicDns({ dns })).toThrow("badDnsEndpoint");
+  for (const dot of [
+    "https://dns.example.net",
+    "http://dns.example.net",
+    "quic://dns.example.net",
+    "tls://tls://dns.example.net",
+    "tls://",
+    "tls://user:secret@dns.example.net",
+    "dns.example.net/dns-query",
+    "dns.example.net?a=1",
+    "dns.example.net#frag",
+    "dns.example.net:0",
+    "dns.example.net:65536",
+    "dns.example.net:0853",
+    "1.1.1.1",
+    "tls://1.1.1.1",
+    "127.0.0.1",
+    "[2606:4700:4700::1111]",
+    "localhost",
+    "dns.lan",
+    "dns.example",
+  ])
+    expect(() => publicDns({ dot })).toThrow("badDnsEndpoint");
   for (const doh of [
     "https://127.0.0.1/dns-query",
     "https://user:secret@resolver.example.net/dns-query",
@@ -323,14 +345,32 @@ it("accepts only public ingress addresses and never reads listener addresses for
     publicDns({
       ...dnsIngress,
       dns: "9.9.9.9:5353",
-      dot: "tls://dns.example.net",
+      dot: "dns.dgkkala1.ir",
       doq: "quic://dns.example.net:8853",
     }),
   ).toEqual({
     dns: "9.9.9.9:5353",
     doh: dnsIngress.doh,
-    dot: "tls://dns.example.net",
+    dot: "dns.dgkkala1.ir",
     doq: "quic://dns.example.net:8853",
+  });
+  expect(publicDns({ dot: "DNS.Example.Net" })).toEqual({
+    dot: "dns.example.net",
+  });
+  expect(publicDns({ dot: "tls://dns.example.net" })).toEqual({
+    dot: "dns.example.net",
+  });
+  expect(publicDns({ dot: "TLS://dns.example.net:853/" })).toEqual({
+    dot: "dns.example.net",
+  });
+  expect(publicDns({ dot: "dns.example.net:853" })).toEqual({
+    dot: "dns.example.net",
+  });
+  expect(publicDns({ dot: "tls://dns.example.net:8853" })).toEqual({
+    dot: "dns.example.net:8853",
+  });
+  expect(publicDns({ dot: "dns.example.net:443" })).toEqual({
+    dot: "dns.example.net:443",
   });
   panels();
   expect(endpoints(await d.getSettings(), {})).toEqual({});

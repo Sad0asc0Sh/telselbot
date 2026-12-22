@@ -55,7 +55,7 @@ If Telegram opens the main menu, return to the subscription page and copy the ma
 | Panel | Base URL | Additional setup |
 | --- | --- | --- |
 | 3X-UI | `https://panel.example.com:2053/secret` | API bearer token, public subscription base such as `https://sub.example.com/sub` and enabled inbound IDs. Allow server backup/import operations if used. |
-| dn3-ui | `https://dns-admin.example.com/secret` | Turn on API and whitelist mode. Enable the DNS listeners and select groups. Under **Verified public DNS ingress**, enter the customer-facing addresses you have verified from a client network. For DoH, enter the complete public URL. |
+| dn3-ui | `https://dns-admin.example.com/secret` | Turn on API and whitelist mode. Enable the DNS listeners and select groups. Under **Verified public DNS ingress**, enter the customer-facing addresses you have verified from a client network. For DoT (Private DNS), enter the public hostname without `tls://`. For DoH, enter the complete public URL. |
 
 Use a valid public certificate or Cloudflare Tunnel for the management HTTP API. Raw IP base URLs, login redirects, self-signed certificates and interactive access challenges are unsupported. The resolver and VPN endpoints must be reachable by customers separately.
 
