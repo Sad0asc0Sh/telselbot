@@ -30,6 +30,7 @@ import {
 } from "./payments";
 import { notifyOrder } from "./payments/fulfill";
 import { expireIpLeases } from "./services/dns";
+import { edgeDnsLeases } from "./services/edge-dns";
 import { pollQuotas } from "./services/quota";
 import { shortPortal } from "./services/portal-access";
 import { dnsIp, portal, portalAccess, portalPreview, sharedUsage, usage } from "./portal";
@@ -101,6 +102,7 @@ app.use("*", async (c, next) => {
 app.get("/s/:token", portal);
 app.get("/sub/smart/:token", portal);
 app.post("/s/:token/dns-ip", dnsIp);
+app.get("/api/edge/dns-leases", edgeDnsLeases);
 app.post("/s/:token/access", portalAccess);
 app.post("/webhook/telegram", async (c) => {
   check(

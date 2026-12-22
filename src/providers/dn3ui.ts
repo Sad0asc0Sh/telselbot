@@ -117,6 +117,21 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   getClient(id: string) {
     return this.json<DnsClient>("/clients/" + encodeURIComponent(id));
   }
+  // A missing or reused native ID is not an outage. Treat it as missing only
+  // after the authenticated client listing succeeds and confirms the name is absent.
+  async linkedClient(id: string, name: string): Promise<DnsClient | null> {
+    try {
+      const client = await this.getClient(id);
+      if (client.name === name && String(client.id) === id) return client;
+    } catch {
+      // Distinguish a removed client from an upstream transport failure below.
+    }
+    const clients = await this.listClients();
+    const named = clients.filter((c) => c.name === name);
+    if (!named.length) return null;
+    check(named.length === 1 && String(named[0].id) === id, "conflict", 409);
+    return named[0];
+  }
   async createClient(input: DnsCreate) {
     const d: ClientInput = {
       ...input,
@@ -273,7 +288,13 @@ function normalizeDot(raw: string) {
   );
   return port === 853 ? host : `${host}:${port}`;
 }
-export function publicDns(input: unknown): PublicDns {
+export function tunnelIPv4(value: string): boolean {
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(value) || !publicHost(value)) return false;
+  const octets = value.split(".");
+  return octets.every((x) => String(+x) === x && +x <= 255) &&
+    !value.startsWith("192.0.0.") && !value.startsWith("192.88.99.");
+}
+export function publicDns(input: unknown): PublicDns & { kariz?: true } {
   check(
     input && typeof input === "object" && !Array.isArray(input),
     "badDnsEndpoint",
@@ -337,6 +358,11 @@ export function publicDns(input: unknown): PublicDns {
         : key === "doh"
           ? url.href
           : protocol + "//" + url.host;
+  }
+  if ((input as Record<string, unknown>).kariz === true) {
+    check(result.dns && tunnelIPv4(result.dns) && !result.dot && !result.doh && !result.doq,
+      "badTunnelDnsEndpoint");
+    return { ...result, kariz: true };
   }
   return result;
 }

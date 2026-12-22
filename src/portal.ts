@@ -547,6 +547,7 @@ export async function dnsIp(c: C) {
       integer(body.link_id),
       edge?.ip || body.ip || c.req.header("CF-Connecting-IP") || "",
       body.hours === undefined ? 0 : integer(body.hours, 0, 168),
+      !!edge,
     ),
   );
 }
@@ -1372,13 +1373,18 @@ export async function portal(c: C) {
         check(p.kind === "dn3-ui");
         const [meta, client] = await Promise.all([
           dnsMeta(e, l.panel_id, p),
-          l.external_client_id ? p.getClient(l.external_client_id) : null,
+          l.external_client_id ? p.linkedClient(l.external_client_id, l.client_name) : null,
         ]);
         check(!client || client.name === l.client_name, "upstream");
         const ids = client?.groups ?? JSON.parse(l.group_ids);
-        const stats = dnsUsage(l, client);
+        // Preserve usage and subscription expiry; let the authenticated subscriber
+        // re-register instead of hiding the DNS card when its native record is gone.
+        const displayLink = !client && l.external_client_id && l.status === "active"
+          ? { ...l, status: "pending_ip", ip_expires_at: 0 }
+          : l;
+        const stats = dnsUsage(displayLink, client);
         return {
-          l,
+          l: displayLink,
           stats,
           ips: client?.ips ?? [],
           addresses: endpoints(meta.settings, p.publicEndpoints),

@@ -1,0 +1,15 @@
+[Unit]
+Description=Synchronize the Telselbot DNS subscription allowlist
+After=network-online.target telsel-dns-ingress.service
+Wants=network-online.target
+Requires=telsel-dns-ingress.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/telsel-dns-sync.py
+TimeoutStartSec=12
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_NET_ADMIN

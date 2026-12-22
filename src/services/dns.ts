@@ -13,6 +13,7 @@ import {
 import { provider } from "../providers";
 import {
   ipAddress,
+  tunnelIPv4,
   iso,
   dnsDate,
   dnsPanelEnd,
@@ -101,11 +102,12 @@ export async function activate(
   id: number,
   rawIP: string,
   hours = 0,
+  trustedIngress = false,
 ) {
   const ip = ipAddress(rawIP);
   check(hours === 0 || ipHours.includes(hours), "badLease");
   // Reject unknown links before claiming the write lock for the entire bundle.
-  const sql = `SELECT l.* FROM subscription_links l JOIN panels p ON p.id=l.panel_id
+  const sql = `SELECT l.*, p.dns_endpoints AS dns_ingress FROM subscription_links l JOIN panels p ON p.id=l.panel_id
     WHERE l.id=? AND l.subscription_id=? AND l.status IN ('pending_ip','active')
     AND (l.expires_at=0 OR l.expires_at>?) AND p.kind='dn3-ui' AND p.enabled=1`;
   await required(e, sql, id, sub, Date.now());
@@ -113,10 +115,14 @@ export async function activate(
   let lockKey: string | undefined;
   try {
     const now = Date.now();
-    const [link, account] = await Promise.all([
-      required<Link>(e, sql, id, sub, now),
+    let [link, account] = await Promise.all([
+      required<Link & { dns_ingress: string }>(e, sql, id, sub, now),
       required<Subscription>(e, "SELECT * FROM subscriptions WHERE id=?", sub),
     ]);
+    if (JSON.parse(link.dns_ingress).kariz === true) {
+      check(trustedIngress, "dnsThroughPortal", 403);
+      check(tunnelIPv4(ip), "dnsIPv4Only");
+    }
     if (account.quota_bytes)
       check(
         !(await one(
@@ -158,6 +164,25 @@ export async function activate(
         c.name === link.client_name &&
         (!link.external_client_id || String(c.id) === link.external_client_id),
     );
+    if (link.external_client_id && !own) {
+      // Never attach to a different client's ID or silently replace a disabled
+      // existing client. Only detach an identity confirmed absent by listClients.
+      check(!clients.some((c) => c.name === link.client_name), "conflict", 409);
+      check(trustedIngress, "dnsThroughPortal", 403);
+      await e.DB.batch([
+        query(
+          e,
+          "UPDATE subscription_links SET external_client_id=NULL,client_ip=NULL,status='pending_ip',ip_expires_at=0,ip_edge_verified=0,counter_bytes=0,quota_paused=0 WHERE id=?",
+          link.id,
+        ),
+        refreshStatus(e, sub),
+      ]);
+      // The cumulative meter and original plan expiry are intentionally retained.
+      link = {
+        ...link, external_client_id: null, client_ip: null, status: "pending_ip",
+        ip_expires_at: 0, counter_bytes: 0, quota_paused: 0,
+      };
+    }
     if (link.external_client_id)
       check(
         own &&
@@ -215,11 +240,12 @@ export async function activate(
     await e.DB.batch([
       query(
         e,
-        `UPDATE subscription_links SET external_client_id=?,client_ip=?,status='active',expires_at=?,ip_expires_at=?,quota_paused=0 WHERE id=?`,
+        `UPDATE subscription_links SET external_client_id=?,client_ip=?,status='active',expires_at=?,ip_expires_at=?,ip_edge_verified=?,quota_paused=0 WHERE id=?`,
         String(c.id),
         ip,
         endsAt,
         ipExpiresAt,
+        Number(trustedIngress),
         id,
       ),
       meterUpdate(e, link, c.used_bytes),

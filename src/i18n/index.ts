@@ -139,6 +139,11 @@ const text: Record<string, [string, string]> = {
     "Enter a public DNS endpoint in the correct format.",
   ],
   publicDns: ["نشانی عمومی تأییدشدهٔ DNS", "Verified public DNS ingress"],
+  karizDns: ["حالت تونل کاریز", "Kariz tunnel mode"],
+  karizDnsHint: ["برای تونل، فقط IPv4 ورودی روی پورت ۵۳ را در DNS بگذارید. عامل هماهنگ‌سازی روی سرور ورودی لازم است.", "For a tunnel, enter only the ingress IPv4 (port 53) in DNS. The ingress sync agent is required."],
+  badTunnelDnsEndpoint: ["در حالت کاریز فقط IPv4 عمومی ورودی را بدون پورت یا نشانی رمزگذاری‌شده وارد کنید.", "Kariz mode requires only the public ingress IPv4, without a port or encrypted DNS endpoint."],
+  dnsThroughPortal: ["برای این سرویس، IP فعلی را در صفحهٔ اشتراک ثبت کنید.", "For this service, register your current IP in the subscription portal."],
+  dnsIPv4Only: ["ورودی فعلی DNS فقط IPv4 می‌پذیرد.", "This DNS ingress currently accepts only IPv4."],
   publicDnsHint: [
     "نشانی و پورت قابل استفاده از اینترنت را وارد کنید.",
     "Enter the address and port reachable by customers.",

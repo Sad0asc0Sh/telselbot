@@ -346,6 +346,48 @@ it("redistributes one bundle allowance, includes both panels in usage, and stops
   );
   expect(clients[0].ips).toEqual(["198.51.100.10"]);
 });
+it("recovers a missing DNS client through trusted re-registration and preserves its bundle meter", async () => {
+  const { e, api, clients, vpn } = await store();
+  await run(e, "UPDATE plans SET volume_gb=1");
+  const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "recover-dns" });
+  await activate(e, o.id, 1, "198.51.100.10");
+  const before = (await links(e, o.id)).find(l => l.kind === "dn3-ui")!;
+  clients[0].used_bytes = GiB / 8;
+  await pollQuotas(e, Date.now());
+  clients.splice(0, clients.length);
+  const url = e.PUBLIC_URL + "/s/" + (await service(e, o.id)).sub_token;
+  const html = await (await app.fetch(new Request(url + "?view=page&lang=en"), e)).text();
+  expect(html).toContain('class="dns-form"');
+  await expect(activate(e, o.id, before.id, "198.51.100.11")).rejects.toMatchObject({code: "dnsThroughPortal"});
+  await activate(e, o.id, before.id, "198.51.100.11", 24, true);
+  const after = (await links(e, o.id)).find(l => l.kind === "dn3-ui")!;
+  expect(after.expires_at).toBe(before.expires_at);
+  expect(after.metered_bytes).toBe(GiB / 8);
+  expect(clients[0].ips).toEqual(["198.51.100.11"]);
+  expect(vpn().totalGB + Math.round(clients[0].limit_gb * GB)).toBe(7 * GiB / 8);
+  const upstream = api.getMockImplementation()!;
+  api.mockImplementation(async (url, opts) =>
+    url.includes("/api/v1/clients") ? new Response(null, {status: 503}) : upstream(url, opts));
+  await expect(activate(e, o.id, before.id, "198.51.100.12", 24, true)).rejects.toMatchObject({code:"upstream"});
+  expect((await links(e, o.id)).find(l => l.kind === "dn3-ui")?.external_client_id).toBe(after.external_client_id);
+});
+it("does not change a different DNS account when a stale native id has been reused", async () => {
+  const { e, clients } = await store();
+  const o = await checkout(e, 1, { plan: 1, method: "wallet", key: "reused-dns" });
+  await activate(e, o.id, 1, "198.51.100.10");
+  const l = (await links(e, o.id)).find(x => x.kind === "dn3-ui")!;
+  const other = {...clients[0], name: "unrelated", ips: ["198.51.100.99"]};
+  clients.splice(0, 1, other);
+  const url = e.PUBLIC_URL + "/s/" + (await service(e, o.id)).sub_token;
+  const html = await (await app.fetch(new Request(url + "?view=page&lang=en"), e)).text();
+  expect(html).toContain('class="dns-form"');
+  expect(html).not.toContain("198.51.100.99");
+  await activate(e, o.id, l.id, "198.51.100.11", 24, true);
+  expect(other.ips).toEqual(["198.51.100.99"]);
+  expect(other.name).toBe("unrelated");
+  expect(clients[1].ips).toEqual(["198.51.100.11"]);
+  expect(clients[1].id).not.toBe(other.id);
+});
 it("does not grant a new DNS share until the existing VPN ceiling has been reduced", async () => {
   const { e, api, clients } = await store();
   await run(e, "UPDATE plans SET volume_gb=1");
