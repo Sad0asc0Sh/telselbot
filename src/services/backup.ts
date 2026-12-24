@@ -97,6 +97,53 @@ export async function snapshot(e: Env) {
     encrypted: await seal(e, content, "store-snapshot-v1"),
   });
 }
+function matchSnapshotSchema(
+  schema: string[][],
+  savedTables: string[],
+  docSchema: string[][],
+) {
+  const expectedSchema = savedTables.map((t) => schema[tables.indexOf(t)]);
+  const omit = (base: string[][], colsByTable: Record<string, string[]>) =>
+    base.map((cols, i) => {
+      const drop = colsByTable[savedTables[i]];
+      return drop ? cols.filter((col) => !drop.includes(col)) : cols;
+    });
+  const stripLegacy = (base: string[][]) =>
+    base.map((cols, i) =>
+      cols.slice(0, cols.length - (addedColumns[savedTables[i]] || 0)),
+    );
+  const beforeSoftDelete = omit(expectedSchema, {
+    plans: ["deleted_at"],
+    categories: ["deleted_at"],
+  });
+  const beforeEdgeVerified = omit(beforeSoftDelete, {
+    subscription_links: ["ip_edge_verified"],
+  });
+  const beforeArchive = omit(expectedSchema, { orders: ["archived_at"] });
+  const beforeArchivePre0008 = omit(beforeSoftDelete, {
+    orders: ["archived_at"],
+  });
+  const beforeArchivePre0007 = omit(beforeEdgeVerified, {
+    orders: ["archived_at"],
+  });
+  const candidates = [
+    { cols: expectedSchema, legacy: false },
+    { cols: beforeSoftDelete, legacy: false },
+    { cols: beforeEdgeVerified, legacy: false },
+    { cols: beforeArchive, legacy: false },
+    { cols: beforeArchivePre0008, legacy: false },
+    { cols: beforeArchivePre0007, legacy: false },
+    { cols: stripLegacy(beforeArchive), legacy: true },
+    { cols: stripLegacy(beforeArchivePre0008), legacy: true },
+    { cols: stripLegacy(beforeArchivePre0007), legacy: true },
+  ];
+  const savedSchema = JSON.stringify(docSchema);
+  return (
+    candidates.find(
+      (candidate) => JSON.stringify(candidate.cols) === savedSchema,
+    ) ?? null
+  );
+}
 export async function restore(e: Env, file: string) {
   check(file.length <= 10000000, "large", 413);
   let doc: {
@@ -117,23 +164,13 @@ export async function restore(e: Env, file: string) {
   const tableNames = JSON.stringify(doc.tables);
   check(tableNames === JSON.stringify(tables) || tableNames === JSON.stringify(previousTables));
   const savedTables = tableNames === JSON.stringify(tables) ? tables : previousTables;
-  const expectedSchema = savedTables.map((t) => schema[tables.indexOf(t)]);
-  const beforeArchive = expectedSchema.map((cols, i) =>
-    savedTables[i] === "orders" ? cols.filter((col) => col !== "archived_at") : cols,
-  );
-  const oldSchema = beforeArchive.map((cols, i) =>
-    cols.slice(0, cols.length - (addedColumns[savedTables[i]] || 0)),
-  );
-  const savedSchema = JSON.stringify(doc.schema);
-  const legacy = savedSchema === JSON.stringify(oldSchema);
-  const match = [expectedSchema, beforeArchive, oldSchema].find(
-    (candidate) => savedSchema === JSON.stringify(candidate),
-  );
+  const matched = matchSnapshotSchema(schema, savedTables, doc.schema);
   check(
     doc.version === 1 &&
-      match &&
+      matched &&
       doc.data.length === savedTables.length,
   );
+  const { cols: match, legacy } = matched;
   // Database identifiers come exclusively from the local schema. The file contains only bound data.
   const inserts = savedTables.map((t, i) => {
     const value = doc.data[i];
@@ -212,21 +249,9 @@ export async function inspectSnapshot(
   );
   const savedTables =
     tableNames === JSON.stringify(tables) ? tables : previousTables;
-  const expectedSchema = savedTables.map((t) => schema[tables.indexOf(t)]);
-  const beforeArchive = expectedSchema.map((cols, i) =>
-    savedTables[i] === "orders"
-      ? cols.filter((col) => col !== "archived_at")
-      : cols,
-  );
-  const oldSchema = beforeArchive.map((cols, i) =>
-    cols.slice(0, cols.length - (addedColumns[savedTables[i]] || 0)),
-  );
-  const savedSchema = JSON.stringify(doc.schema);
-  const match = [expectedSchema, beforeArchive, oldSchema].find(
-    (candidate) => savedSchema === JSON.stringify(candidate),
-  );
+  const matched = matchSnapshotSchema(schema, savedTables, doc.schema);
   check(
-    doc.version === 1 && match && doc.data.length === savedTables.length,
+    doc.version === 1 && matched && doc.data.length === savedTables.length,
   );
   const countOf = (name: string) => {
     const idx = savedTables.indexOf(name);

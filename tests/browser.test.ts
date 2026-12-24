@@ -273,6 +273,26 @@ it.skipIf(!existsSync(browserPath))(
         await e.DB.prepare("SELECT id FROM plans WHERE name='New bundle'").first(),
       ).toBeNull();
 
+      // Soft-delete the linked "Plus" plan from UI and confirm history/subscription stay intact.
+      const plusPlanCard = p.locator(".grid .card").filter({ hasText: "Plus" });
+      await plusPlanCard.getByRole("button", { name: "Delete", exact: true }).click();
+      const dialogText = await p.locator("dialog").innerText();
+      expect(dialogText).toContain(
+        "existing subscriptions and order history remain intact",
+      );
+      await p.locator("dialog").getByRole("button", { name: "Yes", exact: true }).click();
+      await plusPlanCard.waitFor({ state: "detached" });
+      const plusRow = await e.DB.prepare(
+        "SELECT enabled, deleted_at FROM plans WHERE id=1",
+      ).first<{ enabled: number; deleted_at: number | null }>();
+      expect(plusRow?.enabled).toBe(0);
+      expect(plusRow?.deleted_at).toBeGreaterThan(0);
+      expect(
+        await e.DB.prepare(
+          "SELECT status FROM subscriptions WHERE plan_id=1 LIMIT 1",
+        ).first<{ status: string }>(),
+      ).toEqual({ status: "active" });
+
       // Create and delete an empty category from UI and verify removal from DB.
       await p.locator("aside").getByText("Categories", { exact: true }).click();
       await p.getByText("Add", { exact: true }).click();

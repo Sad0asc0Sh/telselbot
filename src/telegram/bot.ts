@@ -1238,7 +1238,7 @@ async function handle(
       }
     >(
       e,
-      `SELECT o.id,o.kind,o.status,o.amount,o.method,o.created_at,p.name AS plan_name
+      `SELECT o.id,o.kind,o.status,o.amount,o.method,o.created_at,COALESCE(p.name, CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot, '$.plan.name') END) AS plan_name
          FROM orders o LEFT JOIN plans p ON p.id=o.plan_id
         WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 15`,
       uid,
@@ -1260,13 +1260,21 @@ async function handle(
   if (action === "order") {
     const o = await getOrder(e, a);
     check(o.telegram_id === uid || admin, "auth");
-    const planRow = o.plan_id
+    let planRow = o.plan_id
       ? await one<{ name: string }>(
           e,
           "SELECT name FROM plans WHERE id=?",
           o.plan_id,
         )
       : null;
+    if (!planRow) {
+      try {
+        const name = JSON.parse(o.snapshot)?.plan?.name;
+        if (typeof name === "string" && name.trim()) planRow = { name: name.trim() };
+      } catch {
+        // Ignore malformed historical snapshots.
+      }
+    }
     const lines = [
       `${statusDot(o.status)} <b>${escHtml(t.orderDetails)}</b>`,
       DIV,
@@ -1368,8 +1376,8 @@ async function handle(
     check(on(s, "buy_enabled"), "disabled");
     const cats = await rows<Item & { plan_count: number }>(
       e,
-      `SELECT c.id,c.name,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0) AS plan_count FROM categories c WHERE c.enabled=1 AND EXISTS
-       (SELECT 1 FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0)
+      `SELECT c.id,c.name,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0 AND p.deleted_at IS NULL) AS plan_count FROM categories c WHERE c.enabled=1 AND c.deleted_at IS NULL AND EXISTS
+       (SELECT 1 FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0 AND p.deleted_at IS NULL)
        ORDER BY c.id LIMIT 35`,
     );
     return say(
@@ -1420,17 +1428,17 @@ async function handle(
       action === "trial"
         ? `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds
              FROM plans p JOIN categories c ON c.id=p.category_id
-            WHERE c.enabled=1 AND p.enabled=1 AND p.trial=1 ORDER BY p.id LIMIT 30`
+            WHERE c.enabled=1 AND c.deleted_at IS NULL AND p.enabled=1 AND p.deleted_at IS NULL AND p.trial=1 ORDER BY p.id LIMIT 30`
         : `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds
              FROM plans p JOIN categories c ON c.id=p.category_id
-            WHERE c.enabled=1 AND p.category_id=? AND p.enabled=1 AND p.trial=0 ORDER BY p.id LIMIT 30`,
+            WHERE c.enabled=1 AND c.deleted_at IS NULL AND p.category_id=? AND p.enabled=1 AND p.deleted_at IS NULL AND p.trial=0 ORDER BY p.id LIMIT 30`,
       ...(action === "trial" ? [] : [integer(a)]),
     );
     const catRow =
       action === "cat"
         ? await one<{ name: string }>(
             e,
-            "SELECT name FROM categories WHERE id=?",
+            "SELECT name FROM categories WHERE id=? AND deleted_at IS NULL",
             integer(a),
           )
         : null;
@@ -1474,7 +1482,7 @@ async function handle(
       e,
       `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds
          FROM plans p JOIN categories c ON c.id=p.category_id
-        WHERE p.id=? AND p.enabled=1 AND p.trial=0 AND c.enabled=1`,
+        WHERE p.id=? AND p.enabled=1 AND p.deleted_at IS NULL AND p.trial=0 AND c.enabled=1 AND c.deleted_at IS NULL`,
       integer(a),
     );
     if (action === "choose")

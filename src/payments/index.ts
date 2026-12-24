@@ -84,7 +84,7 @@ export async function checkout(
     }
     const plan = await required<Plan>(
       e,
-      `SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.enabled=1 AND c.enabled=1`,
+      `SELECT p.* FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.id=? AND p.enabled=1 AND p.deleted_at IS NULL AND c.enabled=1 AND c.deleted_at IS NULL`,
       planId,
     );
     check(

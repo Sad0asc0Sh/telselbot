@@ -451,7 +451,15 @@ const text: Record<string, [string, string]> = {
     "این طرح برای همیشه از دیتابیس حذف می‌شود. ادامه می‌دهید؟",
     "Delete this plan permanently from the database?",
   ],
+  deletePlanLinkedConfirm: [
+    "این طرح از فهرست طرح‌ها و فروشگاه حذف می‌شود و دیگر قابل خرید یا تمدید نخواهد بود؛ اما اشتراک‌ها و سابقهٔ سفارش‌های قبلی بدون اختلال حفظ می‌شوند. ادامه می‌دهید؟",
+    "This plan will be removed from the catalog and can no longer be purchased or renewed, while existing subscriptions and order history remain intact. Continue?",
+  ],
   planDeleted: ["طرح حذف شد", "Plan deleted"],
+  planArchived: [
+    "طرح حذف شد (سوابق و اشتراک‌های قبلی حفظ شدند)",
+    "Plan deleted (existing subscriptions and order history preserved)",
+  ],
   planInUse: [
     "این طرح دارای اشتراک یا سفارش است و قابل حذف نیست؛ می‌توانید آن را غیرفعال کنید.",
     "This plan has linked subscriptions or orders and cannot be deleted; disable it instead.",

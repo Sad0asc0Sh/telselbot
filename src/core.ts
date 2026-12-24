@@ -48,6 +48,7 @@ export interface Plan {
   start_on_first_use: number;
   trial: number;
   enabled: number;
+  deleted_at?: number | null;
 }
 export type Reset = "never" | "week" | "day" | "month";
 export interface Target {

@@ -118,6 +118,18 @@ export async function savePlan(e: Env, d: Data) {
   check(new Set(targets.map((t) => t[0])).size === targets.length);
   check(targets.reduce((n, t) => n + JSON.parse(String(t[1])).length, 0) <= 8);
   const id = d.id ? integer(d.id) : null;
+  if (id)
+    await required(
+      e,
+      "SELECT id FROM plans WHERE id=? AND deleted_at IS NULL",
+      id,
+    );
+  const categoryId = integer(d.category_id);
+  await required(
+    e,
+    "SELECT id FROM categories WHERE id=? AND deleted_at IS NULL",
+    categoryId,
+  );
   if (
     id &&
     (await one(e, "SELECT id FROM orders WHERE plan_id=? LIMIT 1", id))
@@ -144,7 +156,7 @@ export async function savePlan(e: Env, d: Data) {
     `INSERT INTO plans(id,category_id,name,price,duration_days,volume_gb,start_on_first_use,trial,enabled) VALUES(?,?,?,?,?,?,?,?,?)
  ON CONFLICT(id) DO UPDATE SET category_id=excluded.category_id,name=excluded.name,price=excluded.price,duration_days=excluded.duration_days,volume_gb=excluded.volume_gb,start_on_first_use=excluded.start_on_first_use,trial=excluded.trial,enabled=excluded.enabled RETURNING id`,
     id,
-    integer(d.category_id),
+    categoryId,
     field(d.name),
     integer(d.price, 0, 1e12),
     integer(d.duration_days, 0, 36500),
@@ -169,17 +181,36 @@ export async function savePlan(e: Env, d: Data) {
   return result[0].results[0];
 }
 export async function deletePlan(e: Env, id: number) {
-  await required(e, "SELECT id FROM plans WHERE id=?", id);
-  check(
-    !(await one(e, "SELECT id FROM subscriptions WHERE plan_id=? LIMIT 1", id)) &&
-      !(await one(
+  await required(
+    e,
+    "SELECT id FROM plans WHERE id=? AND deleted_at IS NULL",
+    id,
+  );
+  const archive = async () => {
+    const [, updated] = await e.DB.batch([
+      query(e, "DELETE FROM plan_targets WHERE plan_id=?", id),
+      query(
+        e,
+        "UPDATE plans SET enabled=0,deleted_at=? WHERE id=? AND deleted_at IS NULL",
+        Date.now(),
+        id,
+      ),
+    ]);
+    check(updated.meta.changes === 1, "missing", 404);
+    return { status: "planArchived" as const };
+  };
+  const inUse =
+    Boolean(
+      await one(e, "SELECT id FROM subscriptions WHERE plan_id=? LIMIT 1", id),
+    ) ||
+    Boolean(
+      await one(
         e,
         "SELECT id FROM orders WHERE plan_id=? AND status!='rejected' LIMIT 1",
         id,
-      )),
-    "planInUse",
-    409,
-  );
+      ),
+    );
+  if (inUse) return archive();
   try {
     const [, , removed] = await e.DB.batch([
       query(
@@ -188,28 +219,64 @@ export async function deletePlan(e: Env, id: number) {
         id,
       ),
       query(e, "DELETE FROM plan_targets WHERE plan_id=?", id),
-      query(e, "DELETE FROM plans WHERE id=?", id),
+      query(e, "DELETE FROM plans WHERE id=? AND deleted_at IS NULL", id),
     ]);
     check(removed.meta.changes === 1, "missing", 404);
+    return { status: "planDeleted" as const };
   } catch (err) {
-    if (/FOREIGN KEY constraint failed/i.test(String(err)))
-      throw new Problem("planInUse", 409);
+    if (/FOREIGN KEY constraint failed/i.test(String(err))) return archive();
     throw err;
   }
 }
 export async function deleteCategory(e: Env, id: number) {
-  await required(e, "SELECT id FROM categories WHERE id=?", id);
+  await required(
+    e,
+    "SELECT id FROM categories WHERE id=? AND deleted_at IS NULL",
+    id,
+  );
   check(
-    !(await one(e, "SELECT id FROM plans WHERE category_id=? LIMIT 1", id)),
+    !(await one(
+      e,
+      "SELECT id FROM plans WHERE category_id=? AND deleted_at IS NULL LIMIT 1",
+      id,
+    )),
     "categoryInUse",
     409,
   );
+  const archive = async () => {
+    const updated = await run(
+      e,
+      "UPDATE categories SET enabled=0,deleted_at=? WHERE id=? AND deleted_at IS NULL",
+      Date.now(),
+      id,
+    );
+    check(updated === 1, "missing", 404);
+  };
+  if (await one(e, "SELECT id FROM plans WHERE category_id=? LIMIT 1", id)) {
+    await archive();
+    return;
+  }
   try {
-    const removed = await run(e, "DELETE FROM categories WHERE id=?", id);
+    const removed = await run(
+      e,
+      "DELETE FROM categories WHERE id=? AND deleted_at IS NULL",
+      id,
+    );
     check(removed === 1, "missing", 404);
   } catch (err) {
-    if (/FOREIGN KEY constraint failed/i.test(String(err)))
-      throw new Problem("categoryInUse", 409);
+    if (/FOREIGN KEY constraint failed/i.test(String(err))) {
+      check(
+        !(await one(
+          e,
+          "SELECT id FROM plans WHERE category_id=? AND deleted_at IS NULL LIMIT 1",
+          id,
+        )),
+        "categoryInUse",
+        409,
+      );
+      await archive();
+      return;
+    }
     throw err;
   }
 }
@@ -217,8 +284,15 @@ const lists: Record<string, string> = {
   panels:
     "SELECT id,name,kind,base_url,sub_base_url,enabled,health,checked_at,dns_endpoints FROM panels ORDER BY id DESC",
   categories:
-    "SELECT c.*,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id) AS plan_count FROM categories c ORDER BY c.id DESC",
-  plans: `SELECT p.*,c.name AS category_name,(SELECT json_group_array(json_object('panel_id',panel_id,'inbound_ids',json(inbound_ids),'group_ids',json(group_ids),'speed_mbps',speed_mbps,'reset_mode',reset_mode)) FROM plan_targets WHERE plan_id=p.id) targets FROM plans p LEFT JOIN categories c ON c.id=p.category_id ORDER BY p.id DESC`,
+    "SELECT c.*,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id AND p.deleted_at IS NULL) AS plan_count FROM categories c WHERE c.deleted_at IS NULL ORDER BY c.id DESC",
+  plans: `SELECT p.*,c.name AS category_name,
+    (SELECT COUNT(*) FROM subscriptions s WHERE s.plan_id=p.id AND s.status NOT IN ('deleted','expired')) AS active_subs,
+    (SELECT COUNT(*) FROM subscriptions s WHERE s.plan_id=p.id) AS total_subs,
+    (SELECT COUNT(*) FROM orders o WHERE o.plan_id=p.id AND o.status!='rejected') AS linked_orders,
+    (SELECT json_group_array(json_object('panel_id',panel_id,'inbound_ids',json(inbound_ids),'group_ids',json(group_ids),'speed_mbps',speed_mbps,'reset_mode',reset_mode)) FROM plan_targets WHERE plan_id=p.id) targets
+  FROM plans p LEFT JOIN categories c ON c.id=p.category_id
+  WHERE p.deleted_at IS NULL
+  ORDER BY p.id DESC`,
   users: `SELECT u.*,(SELECT COUNT(*) FROM subscriptions s WHERE s.telegram_id=u.telegram_id AND s.status IN ('active','pending_ip')) AS active_subs,(SELECT COUNT(*) FROM orders o WHERE o.telegram_id=u.telegram_id AND o.status='fulfilled') AS orders_count FROM users u ORDER BY u.telegram_id DESC`,
   tickets: `SELECT t.*,u.name AS user_name,(SELECT body FROM ticket_messages m WHERE m.ticket_id=t.id ORDER BY m.id DESC LIMIT 1) AS last_body,(SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id=t.id) AS msg_count FROM tickets t LEFT JOIN users u ON u.telegram_id=t.telegram_id ORDER BY t.id DESC`,
   discounts: "SELECT * FROM discount_codes ORDER BY rowid DESC",
@@ -310,12 +384,12 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0, arch
       ),
       rows(
         e,
-        "SELECT s.*,p.name,(p.trial=1 OR o.kind='trial') AS trial FROM subscriptions s JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? AND s.status!='deleted' ORDER BY s.created_at DESC LIMIT 30",
+        "SELECT s.*,p.name,(p.trial=1 OR o.kind='trial') AS trial,(p.enabled AND c.enabled AND p.deleted_at IS NULL AND c.deleted_at IS NULL) AS renewable FROM subscriptions s JOIN plans p ON p.id=s.plan_id JOIN categories c ON c.id=p.category_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? AND s.status!='deleted' ORDER BY s.created_at DESC LIMIT 30",
         uid,
       ),
       rows(
         e,
-        "SELECT o.id,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.created_at FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 20",
+        "SELECT o.id,o.kind,COALESCE(p.name, CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot, '$.plan.name') END) AS plan_name,o.amount,o.method,o.status,o.created_at FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 20",
         uid,
       ),
       rows(
@@ -358,7 +432,7 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0, arch
   }
   if (key === "orders") {
     const q = id?.trim();
-    const select = `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,p.name AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id,o.archived_at FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.archived_at IS ${archived ? "NOT " : ""}NULL`;
+    const select = `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,COALESCE(p.name, CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot, '$.plan.name') END) AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id,o.archived_at FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.archived_at IS ${archived ? "NOT " : ""}NULL`;
     if (!q)
       return rows(e, `${select} ORDER BY ${archived ? "o.archived_at" : "o.created_at"} DESC,o.id DESC LIMIT 40 OFFSET ?`, offset);
     if (
@@ -501,14 +575,22 @@ export async function adminWrite(e: Env, key: string, d: Data) {
       return savePanel(e, d);
     case "plans":
       return savePlan(e, d);
-    case "categories":
+    case "categories": {
+      const id = d.id ? integer(d.id) : null;
+      if (id)
+        await required(
+          e,
+          "SELECT id FROM categories WHERE id=? AND deleted_at IS NULL",
+          id,
+        );
       return required(
         e,
         "INSERT INTO categories(id,name,enabled) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled RETURNING id",
-        d.id ? integer(d.id) : null,
+        id,
         field(d.name),
         enabled(d.enabled ?? true),
       );
+    }
     case "discounts":
       try {
         await run(
@@ -568,22 +650,29 @@ export async function adminWrite(e: Env, key: string, d: Data) {
       );
       break;
     case "plan_toggle":
-      await run(
-        e,
-        "UPDATE plans SET enabled=? WHERE id=?",
-        enabled(d.enabled),
-        integer(d.id),
+      check(
+        await run(
+          e,
+          "UPDATE plans SET enabled=? WHERE id=? AND deleted_at IS NULL",
+          enabled(d.enabled),
+          integer(d.id),
+        ),
+        "missing",
+        404,
       );
       break;
     case "plan_delete":
-      await deletePlan(e, integer(d.id));
-      return { status: "planDeleted" };
+      return deletePlan(e, integer(d.id));
     case "category_toggle":
-      await run(
-        e,
-        "UPDATE categories SET enabled=? WHERE id=?",
-        enabled(d.enabled),
-        integer(d.id),
+      check(
+        await run(
+          e,
+          "UPDATE categories SET enabled=? WHERE id=? AND deleted_at IS NULL",
+          enabled(d.enabled),
+          integer(d.id),
+        ),
+        "missing",
+        404,
       );
       break;
     case "category_delete":

@@ -893,6 +893,7 @@ async function adminBody() {
           ? items
               .map((x) => {
                 const targets = JSON.parse(x.targets || "[]");
+                const hasLinks = (x.total_subs || 0) > 0 || (x.linked_orders || 0) > 0;
                 return `<div class="card">
                   <div class="line">
                     <strong>${esc(x.name)}</strong>
@@ -904,13 +905,14 @@ async function adminBody() {
                     <span class="chip">${x.volume_gb || "∞"} GB</span>
                     <span class="chip">${x.duration_days || "∞"} ${label("days")}</span>
                     <span class="chip">${targets.length} ${label("panel")}</span>
+                    ${x.active_subs ? `<span class="chip">${x.active_subs} ${label("activeSubs")}</span>` : ""}
                   </div>
                   <div style="font-size:17px;font-weight:850;margin:8px 0">${money(x.price)}</div>
                   <div class="actions">
                     ${btn("edit", () => editor("plans", x), "primary-soft btn-sm")}
                     ${btn("duplicate", () => editor("plans", { ...x, id: undefined, name: x.name + " (Copy)" }), "soft btn-sm")}
                     ${btn(x.enabled ? "disable" : "enable", () => write("plan_toggle", { id: x.id, enabled: !x.enabled }), "soft btn-sm")}
-                    ${btn("delete", () => confirmDialog("deletePlanConfirm", () => write("plan_delete", { id: x.id }), true), "danger btn-sm")}
+                    ${btn("delete", () => confirmDialog(hasLinks ? "deletePlanLinkedConfirm" : "deletePlanConfirm", () => write("plan_delete", { id: x.id }), true), "danger btn-sm")}
                   </div>
                 </div>`;
               })
@@ -1134,7 +1136,7 @@ async function openUserDetail(id) {
               <div class="actions">
                 ${status(x.status)}
                 ${link("viewPortal", "/s/" + x.sub_token + "?view=page")}
-                ${x.trial ? "" : btn("renew", () => show("adminRenew", form(select("mode", "renew", ["incremental", "full", "carry"]), (d) => write("renew", { ...d, key: key(), id: x.id }), "renew")), "soft btn-sm")}
+                ${x.trial || x.renewable === 0 ? "" : btn("renew", () => show("adminRenew", form(select("mode", "renew", ["incremental", "full", "carry"]), (d) => write("renew", { ...d, key: key(), id: x.id }), "renew")), "soft btn-sm")}
                 ${btn("delete", () => confirmDialog("confirm", () => write("delete", { id: x.id }), true), "danger btn-sm")}
               </div>
             </div>`,
@@ -1775,7 +1777,7 @@ async function miniBody() {
           <button type="button" class="soft btn-sm" data-copy-text="${esc(detail.url)}">${icon("copy")}${label("copy")}</button>
           ${btn("QR", () => openQr(detail.url), "soft btn-sm")}
           ${link("viewPortal", detail.portal_url, "button primary-soft btn-sm")}
-          ${detail.trial ? "" : btn("renew", () => paymentForm({ subscription: detail.id }, detail), "ma-btn-grad btn-sm")}
+          ${detail.trial || detail.renewable === false ? "" : btn("renew", () => paymentForm({ subscription: detail.id }, detail), "ma-btn-grad btn-sm")}
         </div>
       </div>${sharedHtml}${linksHtml}`;
     }

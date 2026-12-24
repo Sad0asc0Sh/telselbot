@@ -278,12 +278,12 @@ app.get("/api/miniapp/me", async (c) => {
   ] = await Promise.all([
     rows(
       e,
-      `SELECT c.id,c.name,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0) AS plan_count FROM categories c WHERE c.enabled=1 AND EXISTS
-        (SELECT 1 FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0) ORDER BY c.id LIMIT 100`,
+      `SELECT c.id,c.name,(SELECT COUNT(*) FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0 AND p.deleted_at IS NULL) AS plan_count FROM categories c WHERE c.enabled=1 AND c.deleted_at IS NULL AND EXISTS
+        (SELECT 1 FROM plans p WHERE p.category_id=c.id AND p.enabled=1 AND p.trial=0 AND p.deleted_at IS NULL) ORDER BY c.id LIMIT 100`,
     ),
     rows(
       e,
-      `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.enabled=1 AND c.enabled=1 AND (p.trial=0 OR ?=1) LIMIT 150`,
+      `SELECT p.*,(SELECT json_group_array(pn.kind) FROM plan_targets pt JOIN panels pn ON pn.id=pt.panel_id WHERE pt.plan_id=p.id) AS kinds FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.enabled=1 AND p.deleted_at IS NULL AND c.enabled=1 AND c.deleted_at IS NULL AND (p.trial=0 OR ?=1) LIMIT 150`,
       +on(s, "test_enabled"),
     ),
     rows(
@@ -300,7 +300,7 @@ app.get("/api/miniapp/me", async (c) => {
     ),
     rows(
       e,
-      `SELECT o.id,o.status,o.kind,o.amount,o.method,o.checkout_url,o.created_at,o.subscription_id,p.name AS plan_name,
+      `SELECT o.id,o.status,o.kind,o.amount,o.method,o.checkout_url,o.created_at,o.subscription_id,COALESCE(p.name, CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot, '$.plan.name') END) AS plan_name,
          (SELECT s.sub_token FROM subscriptions s WHERE s.id=o.subscription_id) AS sub_token,
          (SELECT a.alias FROM portal_access a WHERE a.subscription_id=o.subscription_id) AS portal_alias
          FROM orders o LEFT JOIN plans p ON p.id=o.plan_id WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 30`,
@@ -365,9 +365,15 @@ app.get("/api/miniapp/services/:id", async (c) => {
     id = field(c.req.param("id"));
   const sub = await service(e, id);
   check(sub.telegram_id === u.telegram_id, "auth", 403);
-  const plan = await required<{ name: string; price: number; volume_gb: number; duration_days: number }>(
+  const plan = await required<{
+    name: string;
+    price: number;
+    volume_gb: number;
+    duration_days: number;
+    plan_active: number;
+  }>(
     e,
-    "SELECT name,price,volume_gb,duration_days FROM plans WHERE id=?",
+    "SELECT p.name,p.price,p.volume_gb,p.duration_days,(p.enabled AND c.enabled AND p.deleted_at IS NULL AND c.deleted_at IS NULL) AS plan_active FROM plans p JOIN categories c ON c.id=p.category_id WHERE p.id=?",
     sub.plan_id,
   );
   const ls = await links(e, id);
@@ -428,6 +434,7 @@ app.get("/api/miniapp/services/:id", async (c) => {
     price: plan.price,
     status: sub.status,
     trial: !!sub.trial,
+    renewable: !sub.trial && Boolean(plan.plan_active),
     url: subscriptionUrls(e, sub.sub_token).raw,
     portal_url: (sub.status !== "processing" && (await shortPortal(e, sub.id))?.url) || subscriptionUrls(e, sub.sub_token).page,
     shared,

@@ -211,3 +211,82 @@ it("adds backup captions, supports secondary chat and backup status, and preview
     vi.unstubAllGlobals();
   }
 });
+
+it("restores pre-0008 snapshots without deleted_at and round-trips soft-deleted plans and categories", async () => {
+  const e = env();
+  panels();
+  try {
+    await seed(e);
+    await adjust(e, 1, 100, "soft-seed");
+    const order = await checkout(e, 1, {
+      plan: 1,
+      method: "wallet",
+      key: "soft-buy",
+    });
+
+    // Pre-0008 snapshot (missing deleted_at on plans and categories) restores with NULL deleted_at.
+    const pre0008File = await snapshot(e);
+    const pre0008Doc = JSON.parse(
+      await open(e, JSON.parse(pre0008File).encrypted, "store-snapshot-v1"),
+    );
+    for (const table of ["plans", "categories"]) {
+      const i = pre0008Doc.tables.indexOf(table);
+      const colIndex = pre0008Doc.schema[i].indexOf("deleted_at");
+      expect(colIndex).toBeGreaterThan(-1);
+      pre0008Doc.schema[i].splice(colIndex, 1);
+      pre0008Doc.data[i] = JSON.stringify(
+        JSON.parse(pre0008Doc.data[i]).map((row: unknown[]) => {
+          const copy = [...row];
+          copy.splice(colIndex, 1);
+          return copy;
+        }),
+      );
+    }
+    await restore(
+      e,
+      JSON.stringify({
+        version: 1,
+        encrypted: await seal(
+          e,
+          JSON.stringify(pre0008Doc),
+          "store-snapshot-v1",
+        ),
+      }),
+    );
+    expect(await required(e, "SELECT deleted_at FROM plans WHERE id=1")).toEqual({
+      deleted_at: null,
+    });
+    expect(
+      await required(e, "SELECT deleted_at FROM categories WHERE id=1"),
+    ).toEqual({ deleted_at: null });
+
+    // Round-trip a snapshot containing a soft-deleted plan & category with a linked subscription.
+    const deletedAt = Date.now();
+    await run(
+      e,
+      "UPDATE plans SET enabled=0,deleted_at=? WHERE id=1",
+      deletedAt,
+    );
+    await run(
+      e,
+      "UPDATE categories SET enabled=0,deleted_at=? WHERE id=1",
+      deletedAt,
+    );
+    const softFile = await snapshot(e);
+    await run(e, "UPDATE plans SET enabled=1,deleted_at=NULL WHERE id=1");
+    await run(e, "UPDATE categories SET enabled=1,deleted_at=NULL WHERE id=1");
+    await restore(e, softFile);
+    expect(
+      await required(e, "SELECT enabled,deleted_at FROM plans WHERE id=1"),
+    ).toEqual({ enabled: 0, deleted_at: deletedAt });
+    expect(
+      await required(e, "SELECT enabled,deleted_at FROM categories WHERE id=1"),
+    ).toEqual({ enabled: 0, deleted_at: deletedAt });
+    expect(
+      await required(e, "SELECT plan_id FROM subscriptions WHERE id=?", order.id),
+    ).toEqual({ plan_id: 1 });
+    expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

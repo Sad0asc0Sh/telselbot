@@ -775,8 +775,10 @@ it("keeps a Smart DNS portal session open through pending IP activation and temp
   ).toEqual({ session_hash: null, session_until: 0 });
 });
 
-it("deletes unused plans and empty categories while guarding foreign-key dependencies", async () => {
-  const { e, req, o } = await fixture();
+it("deletes unused plans and empty categories while soft-deleting linked plans and categories", async () => {
+  const { e, req, path, o } = await fixture();
+  const { receipt, review } = await import("../src/payments");
+  const { subscriptionSummary } = await import("../src/services/subscriptions");
   const login = await req("/api/admin/login", {
     method: "POST",
     body: JSON.stringify({ password: e.ADMIN_PASSWORD }),
@@ -784,6 +786,10 @@ it("deletes unused plans and empty categories while guarding foreign-key depende
   });
   const cookie = login.headers.get("Set-Cookie")!.split(";")[0];
   const { csrf } = await login.json<{ csrf: string }>();
+  const get = (resource: string) =>
+    req("/api/admin/" + resource, {
+      headers: { cookie, Origin: e.PUBLIC_URL },
+    });
   const post = (resource: string, body: Record<string, unknown>) =>
     req("/api/admin/" + resource, {
       method: "POST",
@@ -795,19 +801,31 @@ it("deletes unused plans and empty categories while guarding foreign-key depende
       },
       body: JSON.stringify(body),
     });
+  const signMini = async (id: number, first_name: string) => {
+    const authDate = Math.floor(Date.now() / 1000);
+    const userJson = JSON.stringify({ id, first_name });
+    const hash = hex(
+      await hmac(
+        await hmac("WebAppData", e.BOT_TOKEN),
+        "auth_date=" + authDate + "\nuser=" + userJson,
+      ),
+    );
+    return new URLSearchParams({
+      hash,
+      user: userJson,
+      auth_date: String(authDate),
+    }).toString();
+  };
 
-  // Plan 1 has a fulfilled subscription from fixture() -> cannot be deleted.
-  const blockedPlan = await post("plan_delete", { id: 1 });
-  expect(blockedPlan.status).toBe(409);
-  expect(await blockedPlan.json()).toEqual({ error: "planInUse" });
-
-  // Category 1 still contains plan 1 -> cannot be deleted.
+  // Category 1 still contains visible Plan 1 -> cannot be deleted yet.
   const blockedCat = await post("category_delete", { id: 1 });
   expect(blockedCat.status).toBe(409);
   expect(await blockedCat.json()).toEqual({ error: "categoryInUse" });
 
-  // Create a fresh category and a fresh plan inside it.
-  const newCat = (await (await post("categories", { name: "Temp Cat" })).json<{ id: number }>()).id;
+  // Unused plan + rejected-only order hard-deletes and preserves plan_name via snapshot.
+  const newCat = (
+    await (await post("categories", { name: "Temp Cat" })).json<{ id: number }>()
+  ).id;
   const newPlan = (
     await (
       await post("plans", {
@@ -820,40 +838,243 @@ it("deletes unused plans and empty categories while guarding foreign-key depende
       })
     ).json<{ id: number }>()
   ).id;
-
-  // Rejected-only order referencing newPlan should be detached so newPlan can still be deleted.
   await run(
     e,
     `INSERT INTO orders(id,telegram_id,request_key,kind,plan_id,amount,method,status,snapshot,created_at,updated_at)
-     VALUES('ord-rej',1,'rej-key','buy',?,50,'card','rejected','{}',1,1)`,
+     VALUES('ord-rej',1,'rej-key','buy',?,50,'card','rejected','{"plan":{"name":"Temp Plan"}}',1,1)`,
     newPlan,
   );
-  // Pending order blocks deletion until rejected/cancelled.
-  await run(
-    e,
-    `INSERT INTO orders(id,telegram_id,request_key,kind,plan_id,amount,method,status,snapshot,created_at,updated_at)
-     VALUES('ord-pend',1,'pend-key','buy',?,50,'card','pending','{}',1,1)`,
-    newPlan,
-  );
-  expect((await post("plan_delete", { id: newPlan })).status).toBe(409);
-
-  await run(e, "UPDATE orders SET status='rejected' WHERE id='ord-pend'");
   const delPlan = await post("plan_delete", { id: newPlan });
   expect(delPlan.status).toBe(200);
   expect(await delPlan.json()).toEqual({ status: "planDeleted" });
   expect(await one(e, "SELECT id FROM plans WHERE id=?", newPlan)).toBeNull();
-  expect(await rows(e, "SELECT * FROM plan_targets WHERE plan_id=?", newPlan)).toEqual([]);
-  expect(await one(e, "SELECT plan_id FROM orders WHERE id='ord-rej'")).toEqual({ plan_id: null });
+  expect(
+    await rows(e, "SELECT * FROM plan_targets WHERE plan_id=?", newPlan),
+  ).toEqual([]);
+  expect(
+    await one(e, "SELECT plan_id FROM orders WHERE id='ord-rej'"),
+  ).toEqual({ plan_id: null });
+  const adminOrdersAfterHard = await (await get("orders")).json<
+    Array<{ id: string; plan_name: string | null }>
+  >();
+  expect(
+    adminOrdersAfterHard.find((x) => x.id === "ord-rej")?.plan_name,
+  ).toBe("Temp Plan");
   expect((await post("plan_delete", { id: newPlan })).status).toBe(404);
 
-  // Now the category is empty and can be deleted cleanly.
+  // Empty category hard-deletes cleanly.
   const delCat = await post("category_delete", { id: newCat });
   expect(delCat.status).toBe(200);
   expect(await delCat.json()).toEqual({ status: "categoryDeleted" });
-  expect(await one(e, "SELECT id FROM categories WHERE id=?", newCat)).toBeNull();
+  expect(
+    await one(e, "SELECT id FROM categories WHERE id=?", newCat),
+  ).toBeNull();
   expect((await post("category_delete", { id: newCat })).status).toBe(404);
+
+  // Plan 1 has an active subscription from fixture() -> soft-deletes cleanly (no 409 planInUse).
+  const archivedPlan = await post("plan_delete", { id: 1 });
+  expect(archivedPlan.status).toBe(200);
+  expect(await archivedPlan.json()).toEqual({ status: "planArchived" });
+  expect(
+    await (await get("plans")).json<Array<{ id: number }>>(),
+  ).toEqual([]);
+  const archivedPlanRow = await one<{
+    enabled: number;
+    deleted_at: number | null;
+  }>(e, "SELECT enabled,deleted_at FROM plans WHERE id=1");
+  expect(archivedPlanRow?.enabled).toBe(0);
+  expect(archivedPlanRow?.deleted_at).toBeGreaterThan(0);
+  expect(await rows(e, "SELECT * FROM plan_targets WHERE plan_id=1")).toEqual(
+    [],
+  );
+  expect((await post("plan_delete", { id: 1 })).status).toBe(404);
+  expect(
+    (await post("plan_toggle", { id: 1, enabled: true })).status,
+  ).toBe(404);
+  expect(
+    (
+      await post("plans", {
+        id: 1,
+        category_id: 1,
+        name: "Revive",
+        price: 100,
+        duration_days: 30,
+        volume_gb: 20,
+        targets: [{ panel_id: 2, inbound_ids: [2] }],
+      })
+    ).status,
+  ).toBe(404);
+
+  // Category 1 now shows plan_count=0 and soft-deletes cleanly.
+  const catsAfterPlanDelete = await (await get("categories")).json<
+    Array<{ id: number; plan_count: number }>
+  >();
+  expect(catsAfterPlanDelete).toEqual([
+    expect.objectContaining({ id: 1, plan_count: 0 }),
+  ]);
+  const delLinkedCat = await post("category_delete", { id: 1 });
+  expect(delLinkedCat.status).toBe(200);
+  expect(await delLinkedCat.json()).toEqual({ status: "categoryDeleted" });
+  expect(await (await get("categories")).json()).toEqual([]);
+  const archivedCatRow = await one<{
+    enabled: number;
+    deleted_at: number | null;
+  }>(e, "SELECT enabled,deleted_at FROM categories WHERE id=1");
+  expect(archivedCatRow?.enabled).toBe(0);
+  expect(archivedCatRow?.deleted_at).toBeGreaterThan(0);
+  expect((await post("categories", { id: 1, name: "Revive Cat" })).status).toBe(
+    404,
+  );
+  expect(
+    (await post("category_toggle", { id: 1, enabled: true })).status,
+  ).toBe(404);
+  expect((await post("category_delete", { id: 1 })).status).toBe(404);
+  expect(
+    (
+      await post("plans", {
+        category_id: 1,
+        name: "Orphan Plan",
+        price: 50,
+        duration_days: 7,
+        volume_gb: 5,
+        targets: [{ panel_id: 2, inbound_ids: [2] }],
+      })
+    ).status,
+  ).toBe(404);
+
+  // Customer portal still serves HTML and raw subscription payloads for the active service.
+  const portalPage = await req(path + "?view=page");
+  expect(portalPage.status).toBe(200);
+  expect(await portalPage.text()).toContain("Plus");
+  const portalRaw = await req(path + "?raw=1");
+  expect(portalRaw.status).toBe(200);
+  expect(atob(await portalRaw.text())).toContain("vless://");
+
+  // Mini App hides deleted catalog entries but preserves existing subscription & order history.
+  const miniHeaders = {
+    "X-Telegram-Init-Data": await signMini(1, "Ali"),
+  };
+  const miniMe = await (
+    await req("/api/miniapp/me", { headers: miniHeaders })
+  ).json<{
+    plans: Array<{ id: number }>;
+    categories: Array<{ id: number }>;
+    services: Array<{ id: string; name: string }>;
+    orders: Array<{ id: string; plan_name: string }>;
+  }>();
+  expect(miniMe.plans).toEqual([]);
+  expect(miniMe.categories).toEqual([]);
+  expect(miniMe.services).toContainEqual(
+    expect.objectContaining({ id: o.id, name: "Plus" }),
+  );
+  expect(miniMe.orders).toContainEqual(
+    expect.objectContaining({ id: o.id, plan_name: "Plus" }),
+  );
+  const miniSvc = await req("/api/miniapp/services/" + o.id, {
+    headers: miniHeaders,
+  });
+  expect(miniSvc.status).toBe(200);
+  expect(await miniSvc.json()).toMatchObject({
+    id: o.id,
+    name: "Plus",
+    renewable: false,
+  });
+
+  // Admin user detail keeps subscription & order history while marking it non-renewable.
+  const userDetail = await (await get("user?id=1")).json<{
+    services: Array<{ id: string; name: string; renewable: number }>;
+    orders: Array<{ id: string; plan_name: string }>;
+  }>();
+  expect(userDetail.services).toContainEqual(
+    expect.objectContaining({ id: o.id, name: "Plus", renewable: 0 }),
+  );
+  expect(userDetail.orders).toContainEqual(
+    expect.objectContaining({ id: o.id, plan_name: "Plus" }),
+  );
+
+  // Renewal & new purchase of the deleted plan are blocked.
+  expect(await subscriptionSummary(e, 1, o.id)).toMatchObject({
+    id: o.id,
+    enabled: 0,
+  });
+  await expect(
+    checkout(e, 1, { subscription: o.id, method: "wallet", key: "renew-del" }),
+  ).rejects.toMatchObject({ code: "missing", status: 404 });
+  await expect(
+    checkout(e, 1, { plan: 1, method: "wallet", key: "buy-del" }),
+  ).rejects.toMatchObject({ code: "missing", status: 404 });
+
+  // Plan with an in-flight pending card order soft-deletes and still fulfills cleanly when approved.
+  await saveSettings(e, {
+    card_to_card_enabled: "true",
+    card_number: "6037997100000001",
+  });
+  const pendingCat = (
+    await (
+      await post("categories", { name: "Pending Cat" })
+    ).json<{ id: number }>()
+  ).id;
+  const pendingPlan = (
+    await (
+      await post("plans", {
+        category_id: pendingCat,
+        name: "Pending Card Plan",
+        price: 75,
+        duration_days: 7,
+        volume_gb: 5,
+        targets: [{ panel_id: 2, inbound_ids: [2] }],
+      })
+    ).json<{ id: number }>()
+  ).id;
+  const cardOrder = await checkout(e, 1, {
+    plan: pendingPlan,
+    method: "card",
+    key: "card-inflight",
+  });
+  const delPending = await post("plan_delete", { id: pendingPlan });
+  expect(delPending.status).toBe(200);
+  expect(await delPending.json()).toEqual({ status: "planArchived" });
+  await receipt(e, 1, cardOrder.id, "ref-12345", undefined, false);
+  const fulfilled = await review(e, cardOrder.id, true);
+  expect(fulfilled.status).toBe("fulfilled");
+  expect(
+    await one(
+      e,
+      "SELECT plan_id,status FROM subscriptions WHERE order_id=?",
+      cardOrder.id,
+    ),
+  ).toEqual({ plan_id: pendingPlan, status: "active" });
+
+  // Plan with only a deleted subscription also soft-deletes cleanly.
+  const onlyDeletedPlan = (
+    await (
+      await post("plans", {
+        category_id: pendingCat,
+        name: "Deleted Sub Plan",
+        price: 30,
+        duration_days: 7,
+        volume_gb: 2,
+        targets: [{ panel_id: 2, inbound_ids: [2] }],
+      })
+    ).json<{ id: number }>()
+  ).id;
+  await run(
+    e,
+    `INSERT INTO orders(id,telegram_id,request_key,kind,plan_id,amount,method,status,snapshot,created_at,updated_at)
+     VALUES('ord-delsub',1,'delsub-key','buy',?,30,'wallet','fulfilled','{"plan":{"name":"Deleted Sub Plan"}}',1,1)`,
+    onlyDeletedPlan,
+  );
+  await run(
+    e,
+    `INSERT INTO subscriptions(id,order_id,telegram_id,plan_id,sub_token,status,created_at)
+     VALUES('sub-deleted','ord-delsub',1,?,'tok-deleted','deleted',1)`,
+    onlyDeletedPlan,
+  );
+  const delOnlyDeleted = await post("plan_delete", { id: onlyDeletedPlan });
+  expect(delOnlyDeleted.status).toBe(200);
+  expect(await delOnlyDeleted.json()).toEqual({ status: "planArchived" });
+
   expect(await rows(e, "PRAGMA foreign_key_check")).toEqual([]);
-  expect(o.id).toBeTruthy();
 });
 
 
