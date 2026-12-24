@@ -109,6 +109,7 @@ const sections: Record<string, Field[]> = {
     ["dsub_card_style", "Card corners", "گوشهٔ کارت‌ها", "rounded", "dsub_cards"],
     ["dsub_density", "Layout density", "تراکم چیدمان", "comfortable", "dsub_density"],
     ["dsub_show_configs", "Show configs", "نمایش کانفیگ", true],
+    ["dsub_show_dns_groups", "Show DNS groups", "نمایش لیست رکوردها/گروه‌های DNS", true],
     ["dsub_show_chart", "Usage bar", "نوار مصرف", true],
     ["dsub_show_qr", "Show QR", "نمایش QR", true],
     ["dsub_show_apps", "Show imports", "ورود به برنامه‌ها", true],

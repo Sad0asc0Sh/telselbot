@@ -37,11 +37,14 @@ export function subscriptionSummary(
   );
 }
 
-export const links = (e: Env, id: string) =>
+export const links = (e: Env, id: string, includeDeleted = false) =>
   rows<Link>(
     e,
-    `SELECT l.*,p.kind FROM subscription_links l JOIN panels p ON p.id=l.panel_id
-     WHERE l.subscription_id=? ORDER BY l.id LIMIT 4`,
+    includeDeleted
+      ? `SELECT l.*,p.kind FROM subscription_links l JOIN panels p ON p.id=l.panel_id
+         WHERE l.subscription_id=? ORDER BY l.id`
+      : `SELECT l.*,p.kind FROM subscription_links l JOIN panels p ON p.id=l.panel_id
+         WHERE l.subscription_id=? AND l.status!='deleted' ORDER BY l.id LIMIT 4`,
     id,
   );
 
@@ -64,7 +67,12 @@ export const unlockLinks = (e: Env, id: string) =>
     id,
   );
 
-export async function revokeServiceAccess(e: Env, sid: string, actor: string) {
+export async function revokeServiceAccess(
+  e: Env,
+  sid: string,
+  actor: string,
+  admin = false,
+) {
   const sub = await required<{ id: string; status: string; trial: number }>(
     e,
     `SELECT s.id,s.status,(p.trial=1 OR o.kind='trial') AS trial
@@ -72,7 +80,7 @@ export async function revokeServiceAccess(e: Env, sid: string, actor: string) {
       WHERE s.id=?`,
     sid,
   );
-  check(!sub.trial, "disabled");
+  check(admin || !sub.trial, "disabled");
   check(!["deleted", "processing"].includes(sub.status), "conflict", 409);
   check(
     !(await one(
@@ -124,6 +132,7 @@ export async function toggleServiceEnabled(
   sid: string,
   enable: boolean,
   actor: string,
+  admin = false,
 ) {
   const sub = await required<{ id: string; status: string; trial: number }>(
     e,
@@ -132,8 +141,13 @@ export async function toggleServiceEnabled(
       WHERE s.id=?`,
     sid,
   );
-  check(!sub.trial, "disabled");
-  check(sub.status === "active", "conflict", 409);
+  check(admin || !sub.trial, "disabled");
+  check(
+    sub.status === "active" ||
+      (admin && !["deleted", "processing"].includes(sub.status)),
+    "conflict",
+    409,
+  );
   check(await lockLinks(e, sid), "busy", 409);
   try {
     const ls = await links(e, sid);

@@ -388,6 +388,8 @@ async function upstream(
     ":" +
     l.volume_gb +
     ":" +
+    l.inbound_ids +
+    ":" +
     profile +
     (pooled ? ":pool" : "");
   const sealed = await cache(
@@ -882,7 +884,7 @@ function renderPortalPage(opts: {
             : ""
         }
 
-        ${groups.length ? `<div class="dns-chips">${groups.map((g) => `<span class="dns-chip">${esc(g)}</span>`).join("")}</div>` : ""}
+        ${on(s, "dsub_show_dns_groups") && groups.length ? `<div class="dns-chips">${groups.map((g) => `<span class="dns-chip">${esc(g)}</span>`).join("")}</div>` : ""}
 
         ${
           endpointRows
@@ -1388,11 +1390,13 @@ export async function portal(c: C) {
           stats,
           ips: client?.ips ?? [],
           addresses: endpoints(meta.settings, p.publicEndpoints),
-          groups: meta.groups
-            .filter(
-              (g) => client?.all_groups || !ids?.length || ids.includes(g.id),
-            )
-            .map((g) => g.name),
+          groups: on(s, "dsub_show_dns_groups")
+            ? meta.groups
+                .filter(
+                  (g) => client?.all_groups || !ids?.length || ids.includes(g.id),
+                )
+                .map((g) => g.name)
+            : [],
         };
       }),
     ),

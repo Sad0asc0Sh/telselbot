@@ -649,6 +649,38 @@ const text: Record<string, [string, string]> = {
   tapLinkToCopy: ["با لمس لینک، خودکار کپی می‌شود.", "Tap the link to copy."],
   orderTimeoutHint: ["مهلت پرداخت سفارش", "Payment window"],
   minutesUnit: ["دقیقه", "min"],
+  manageSub: ["مدیریت اشتراک", "Manage subscription"],
+  editSub: ["ویرایش اشتراک و دسترسی‌ها", "Edit subscription & access"],
+  deleteSub: ["حذف اشتراک", "Delete subscription"],
+  deleteSubConfirm: [
+    "این اشتراک به صورت کامل از تمام پنل‌های متصل حذف و دسترسی مشتری قطع می‌شود. ادامه می‌دهید؟",
+    "Delete this subscription from all connected panels and revoke customer access?",
+  ],
+  resetUsage: ["صفر کردن مصرف", "Reset usage"],
+  resetUsageConfirm: [
+    "مصرف فعلی این اشتراک روی تمام پنل‌ها صفر می‌شود. ادامه می‌دهید؟",
+    "Reset current traffic usage on all panels to zero?",
+  ],
+  usageResetDone: ["مصرف سرویس صفر شد", "Usage reset"],
+  expiryChange: ["تغییر تاریخ انقضا", "Expiry adjustment"],
+  keep: ["بدون تغییر", "Keep current"],
+  days_from_now: ["تنظیم روز باقی‌مانده از الان", "Set days from now"],
+  delta_days: ["افزودن یا کم کردن روز (+/-)", "Add or subtract days (+/-)"],
+  deltaDays: ["تعداد روز (+ افزودن / - کسر)", "Days (+ add / - subtract)"],
+  subPendingOrderHint: [
+    "این اشتراک یک سفارش در جریان دارد؛ تا زمان تکمیل یا لغو آن، ویرایش ممکن نیست.",
+    "This subscription has an order in progress; editing is locked until it finishes or is cancelled.",
+  ],
+  subBundleHint: [
+    "این اشتراک همزمان VPN و DNS دارد؛ حجم واردشده به‌صورت مشترک بین پنل‌ها اعمال می‌شود.",
+    "This subscription includes both VPN and DNS; the volume applies as a shared quota.",
+  ],
+  subPanelTargetHint: [
+    "می‌توانید پنل‌ها، ورودی‌های 3X-UI و گروه‌ها/تنظیمات DNS این اشتراک را در حین استفاده تغییر دهید.",
+    "You can change panels, 3X-UI inbounds, and DNS groups/settings live during usage.",
+  ],
+  liveStatus: ["وضعیت لحظه‌ای پنل‌ها", "Live panel status"],
+  subUpdated: ["تغییرات اشتراک اعمال شد", "Subscription updated"],
 };
 for (const f of fields) text["setting." + f.key] = [f.fa, f.en];
 export const dict = (lang: string) =>

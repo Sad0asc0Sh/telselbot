@@ -229,6 +229,19 @@ it.skipIf(!existsSync(browserPath))(
       await p.locator(".adm-main-orders .empty").waitFor();
       await p.getByRole("button", { name: "همه", exact: true }).click();
       await orderRow.getByText("رد شده", { exact: true }).waitFor();
+      // Manage active fulfilled subscription directly from Orders on mobile (382px) and desktop (1280px).
+      const activeOrderRow = p.locator(".orders-table tbody tr").filter({ hasText: serviceId });
+      await activeOrderRow.getByRole("button", { name: "مدیریت اشتراک" }).click();
+      await p.locator("dialog .sub-panel-list").waitFor();
+      expect(await p.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await p.setViewportSize({ width: 1280, height: 800 });
+      await p.fill('dialog [name="volume_gb"]', "35");
+      await p.locator("dialog form button[type=submit]").click();
+      await p.locator("dialog").waitFor({ state: "hidden" });
+      expect(
+        await e.DB.prepare("SELECT quota_bytes FROM subscriptions WHERE id=?").bind(serviceId).first<{ quota_bytes: number }>(),
+      ).toEqual({ quota_bytes: 35 * 1024 ** 3 });
+      await p.setViewportSize({ width: 382, height: 760 });
       expect(await p.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
       await p.setViewportSize({ width: 1280, height: 800 });
       await p.selectOption("#lang", "en");
@@ -353,6 +366,21 @@ it.skipIf(!existsSync(browserPath))(
         idHeight: row.querySelector(".id-pill")!.getBoundingClientRect().height,
       }));
       expect(desktopCheck.idHeight).toBeLessThan(42);
+
+      // Toggle dsub_show_dns_groups off under Settings -> Branding and verify portal hides group chips.
+      await p.locator("aside").getByText("تنظیمات", { exact: true }).click();
+      await p.locator(".seg-tabs").getByRole("button", { name: "ظاهر اشتراک" }).click();
+      const dnsGroupsToggle = p.locator('[name="dsub_show_dns_groups"]');
+      await dnsGroupsToggle.waitFor();
+      expect(await dnsGroupsToggle.isChecked()).toBe(true);
+      await dnsGroupsToggle.uncheck();
+      await p.locator(".settings-layout form button[type=submit]").click();
+      await p.locator("output").getByText("ذخیره شد").waitFor();
+      await p.goto(path!);
+      expect(await p.locator(".dns-chips").count()).toBe(0);
+      expect(await p.locator("form[data-link]").count()).toBeGreaterThan(0);
+      expect(await p.locator(".dns-card-endpoints").textContent()).toContain("9.9.9.10:5353");
+      expect(await p.locator(".dns-card-endpoints").textContent()).toContain("dns-ingress.example.net");
 
       await Promise.allSettled(tasks);
       expect(errors).toEqual([]);

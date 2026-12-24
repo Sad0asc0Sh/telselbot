@@ -63,7 +63,10 @@ export const vpnClient = {
   tgId: 42,
   comment: "keep me",
 };
-export function panels() {
+export function panels(opts?: {
+  inbounds?: { id: number; remark?: string; enable?: boolean }[];
+  groups?: { id: number; name: string; enabled: boolean }[];
+}) {
   const calls: {
     method: string;
     path: string;
@@ -72,7 +75,10 @@ export function panels() {
   }[] = [];
   let clients: any[] = [];
   let vpn = { ...vpnClient };
+  let vpnInbounds = [2, 3];
   let traffic = { up: 2 * 1024 ** 3, down: 1 * 1024 ** 3 };
+  const inboundsList = opts?.inbounds ?? [{ id: 2 }, { id: 3 }];
+  const groupsList = opts?.groups ?? [{ id: 2, name: "Media", enabled: true }];
   const api = vi.fn(async (input: string, options: RequestInit = {}) => {
     const url = new URL(input),
       path = url.pathname.replace(/^.*\/(api\/v1|panel\/api)/, ""),
@@ -105,7 +111,14 @@ export function panels() {
     if (url.host === "vpn.example") {
       if (path === "/clients/add") {
         vpn = body.client;
+        vpnInbounds = Array.isArray(body.inboundIds) ? [...body.inboundIds] : [2, 3];
         traffic = { up: 0, down: 0 };
+      }
+      if (path.endsWith("/attach") && Array.isArray(body?.inboundIds)) {
+        vpnInbounds = [...new Set([...vpnInbounds, ...body.inboundIds])];
+      }
+      if (path.endsWith("/detach") && Array.isArray(body?.inboundIds)) {
+        vpnInbounds = vpnInbounds.filter((id) => !body.inboundIds.includes(id));
       }
       if (path.startsWith("/clients/resetTraffic/"))
         traffic = { up: 0, down: 0 };
@@ -130,7 +143,7 @@ export function panels() {
       return Response.json({
         success: true,
         obj: path.includes("/clients/get/")
-          ? { client: vpn, inboundIds: [2, 3] }
+          ? { client: vpn, inboundIds: [...vpnInbounds] }
           : path.includes("traffic/")
             ? {
                 ...traffic,
@@ -139,7 +152,7 @@ export function panels() {
                 enable: vpn.enable,
               }
             : path.endsWith("/list")
-              ? [{ id: 2 }, { id: 3 }]
+              ? inboundsList
               : null,
       });
     }
@@ -156,7 +169,7 @@ export function panels() {
         },
       });
     if (path === "/groups")
-      return Response.json([{ id: 2, name: "Media", enabled: true }]);
+      return Response.json(groupsList);
     if (path === "/clients" && method === "GET") return Response.json(clients);
     if (path === "/clients" && method === "POST") {
       const c = {
@@ -182,6 +195,7 @@ export function panels() {
     clients,
     api,
     vpn: () => vpn,
+    vpnInbounds: () => [...vpnInbounds],
     setTraffic: (up: number, down: number) => {
       traffic = { up, down };
     },

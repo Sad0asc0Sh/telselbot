@@ -1068,6 +1068,8 @@ function ordersTable(list, manage = false) {
     .join("")}</tr></thead><tbody role="rowgroup">${list
     .map((o) => {
       let actions = "";
+      if (o.subscription_id && o.sub_status && !["deleted", "processing"].includes(o.sub_status))
+        actions += btn("manageSub", () => openSubscriptionManager(o.subscription_id), "primary-soft btn-sm");
       if (o.status === "review")
         actions += btn("orderReceipt", async () => {
           let image = "";
@@ -1135,6 +1137,7 @@ async function openUserDetail(id) {
               <div><strong>${esc(x.name)}</strong><small class="mono">${esc(x.id)}</small></div>
               <div class="actions">
                 ${status(x.status)}
+                ${btn("manageSub", () => openSubscriptionManager(x.id), "primary-soft btn-sm")}
                 ${link("viewPortal", "/s/" + x.sub_token + "?view=page")}
                 ${x.trial || x.renewable === 0 ? "" : btn("renew", () => show("adminRenew", form(select("mode", "renew", ["incremental", "full", "carry"]), (d) => write("renew", { ...d, key: key(), id: x.id }), "renew")), "soft btn-sm")}
                 ${btn("delete", () => confirmDialog("confirm", () => write("delete", { id: x.id }), true), "danger btn-sm")}
@@ -1156,6 +1159,323 @@ async function openUserDetail(id) {
   }`;
   show("user", html, true);
   modal.querySelector(".modal-head h2").textContent = `${u.name} · ${u.telegram_id}`;
+}
+
+async function openSubscriptionManager(sid) {
+  const data = await api("subscription?id=" + encodeURIComponent(sid));
+  const sub = data.subscription;
+  const activeLinks = data.links || [];
+  const panels = data.panels || [];
+  const pooled = !!data.shared;
+  const hasVpn = activeLinks.some((l) => l.kind === "3x-ui");
+  const primaryUnit = pooled || hasVpn ? 1073741824 : 1e9;
+  const fmtGb = (bytes, unit = primaryUnit) =>
+    `${Number(((bytes || 0) / unit).toFixed(2)).toLocaleString(code)} GB`;
+
+  const totalUsedBytes = data.shared
+    ? data.shared.up + data.shared.down
+    : activeLinks.reduce((sum, l) => sum + (l.live?.used ?? l.metered_bytes ?? 0), 0);
+  const totalQuotaBytes = data.shared
+    ? data.shared.total
+    : activeLinks[0]?.live?.total ?? Math.round((activeLinks[0]?.volume_gb || 0) * primaryUnit);
+  const usageLabel = totalQuotaBytes
+    ? `${fmtGb(totalUsedBytes)} / ${fmtGb(totalQuotaBytes)}`
+    : `${fmtGb(totalUsedBytes)} / ${t.unlimited}`;
+
+  const finiteExps = activeLinks
+    .map((l) => l.live?.expiry ?? l.expires_at ?? 0)
+    .filter((v) => v > 0);
+  const minExp = finiteExps.length ? Math.min(...finiteExps) : 0;
+  const held = !minExp && activeLinks.some((l) => (l.live?.expiry ?? l.expires_at ?? 0) < 0);
+  const pendingDns = activeLinks.find((l) => l.kind === "dn3-ui" && !l.external_client_id && l.duration_days > 0);
+  const expiryLabel = minExp
+    ? `${fmtDate(minExp - 1)} (${Math.max(0, Math.ceil((minExp - Date.now()) / 86400000))} ${t.days})`
+    : held
+      ? t.onHold
+      : pendingDns
+        ? `${pendingDns.duration_days} ${t.days} · ${t.afterIp}`
+        : t.unlimited;
+
+  const dnsIps = activeLinks
+    .flatMap((l) => l.live?.ips || (l.client_ip ? [l.client_ip] : []))
+    .filter(Boolean);
+  const activeExternal = activeLinks.filter(
+    (l) => l.external_client_id && l.status === "active",
+  );
+  const anyDisabled = activeExternal.some(
+    (l) => l.live?.enabled === false || l.live?.status === "disabled",
+  );
+  const initialVolumeGb =
+    sub.quota_bytes !== null
+      ? Number((sub.quota_bytes / 1073741824).toFixed(4))
+      : activeLinks[0]?.volume_gb ?? 0;
+
+  const panelCardsHtml = activeLinks.length
+    ? `<div class="sub-panel-list">${activeLinks
+        .map((l) => {
+          const unit = l.kind === "3x-ui" || pooled ? 1073741824 : 1e9;
+          const used = l.live?.used ?? l.metered_bytes ?? 0;
+          const total = l.live?.total ?? Math.round((l.volume_gb || 0) * unit);
+          const ips = l.live?.ips || (l.client_ip ? [l.client_ip] : []);
+          const liveState = l.live?.status || l.status;
+          return `<div class="sub-panel-card">
+            <div class="line">
+              <strong>${esc(l.panel_name)} · <span class="mono">${esc(l.kind)}</span></strong>
+              <div class="actions">
+                ${l.live && !l.live.reachable ? status("offline") : ""}
+                ${status(liveState)}
+              </div>
+            </div>
+            <div class="sub-panel-meta">
+              <span>${label("used")}: <b class="mono ltr">${total ? `${fmtGb(used, unit)} / ${fmtGb(total, unit)}` : `${fmtGb(used, unit)} / ${t.unlimited}`}</b></span>
+              ${l.kind === "dn3-ui" ? `<span>${label("registered")}: <b class="mono ltr">${esc(ips.join(" · ") || t.ipUnsetShort)}</b></span>` : ""}
+              ${l.external_client_id ? `<span class="mono muted ltr">${esc(l.client_name)}</span>` : ""}
+            </div>
+          </div>`;
+        })
+        .join("")}</div>`
+    : empty("nothing");
+
+  const quickActionsHtml = `<div class="actions" style="margin-bottom:14px">
+    ${link("viewPortal", sub.portal_path)}
+    ${hasVpn ? `<button type="button" class="soft btn-sm" data-copy-text="${esc(sub.raw_url)}">${icon("copy")}${label("copySubLink")}</button>` : ""}
+    ${
+      activeExternal.length
+        ? btn(
+            anyDisabled ? "enable" : "disable",
+            async () => {
+              const res = await api("subscription_toggle", { id: sid, enabled: anyDisabled });
+              await renderAdmin();
+              await openSubscriptionManager(sid);
+              notice(res.status || "saved");
+            },
+            anyDisabled ? "success btn-sm" : "soft btn-sm",
+          )
+        : ""
+    }
+    ${
+      !sub.pending_order
+        ? btn(
+            "resetUsage",
+            () =>
+              confirmDialog(
+                "resetUsageConfirm",
+                async () => {
+                  const res = await api("subscription_reset", { id: sid });
+                  await renderAdmin();
+                  await openSubscriptionManager(sid);
+                  notice(res.status || "usageResetDone");
+                },
+                true,
+              ),
+            "soft btn-sm",
+          )
+        : ""
+    }
+    ${
+      hasVpn && !sub.pending_order
+        ? btn(
+            "cutAccess",
+            () =>
+              confirmDialog(
+                "cutAccessConfirm",
+                async () => {
+                  const res = await api("subscription_revoke", { id: sid });
+                  await renderAdmin();
+                  await openSubscriptionManager(sid);
+                  notice(res.status || "cutAccessDone");
+                },
+                true,
+              ),
+            "soft btn-sm",
+          )
+        : ""
+    }
+    ${
+      !sub.trial && sub.renewable && !sub.pending_order
+        ? btn(
+            "renew",
+            () =>
+              show(
+                "adminRenew",
+                form(
+                  select("mode", "renew", ["incremental", "full", "carry"]),
+                  (d) => write("renew", { ...d, key: key(), id: sid }),
+                  "renew",
+                ),
+              ),
+            "soft btn-sm",
+          )
+        : ""
+    }
+    ${
+      !sub.pending_order
+        ? btn(
+            "deleteSub",
+            () =>
+              confirmDialog(
+                "deleteSubConfirm",
+                () => write("delete", { id: sid }),
+                true,
+              ),
+            "danger btn-sm",
+          )
+        : ""
+    }
+  </div>`;
+
+  const panelCheckboxesHtml = panels
+    .map((p) => {
+      const attached = activeLinks.find((l) => l.panel_id === p.id);
+      const title = p.name + " · " + p.kind + (p.enabled ? "" : ` (${t.disabled || "disabled"})`);
+      return `<div class="sub-target-block">${input("panel" + p.id, title, !!attached, "checkbox")}<div id="subTarget${p.id}"></div></div>`;
+    })
+    .join("");
+
+  const editFormHtml = sub.pending_order
+    ? `<div class="sub-warn-banner">${label("subPendingOrderHint")}</div>`
+    : form(
+        `<div class="fields">
+          ${input("volume_gb", "volume", initialVolumeGb, "number", true, 'min="0" step="any"')}
+          ${select("expiry_mode", "expiryChange", ["keep", "days_from_now", "delta_days", "date", "unlimited"], "keep")}
+        </div>
+        <div id="subExpiryExtra"></div>
+        <p class="field-hint" id="subBundleHint"${pooled ? "" : " hidden"}>${label("subBundleHint")}</p>
+        <p class="field-hint">${label("subPanelTargetHint")}</p>
+        ${panelCheckboxesHtml || empty("selectPanel")}`,
+        async (d, f) => {
+          const targets = panels
+            .filter((p) => d["panel" + p.id])
+            .map((p) => {
+              const list = [...f.querySelectorAll('[name="ids' + p.id + '"]:checked')].map((el) => Number(el.value));
+              if (p.kind === "3x-ui") return { panel_id: p.id, inbound_ids: list };
+              return {
+                panel_id: p.id,
+                group_ids: d["all" + p.id] ? [] : list,
+                all_groups: !!d["all" + p.id],
+                reset_mode: d["mode" + p.id],
+                speed_mbps: Number(d["speed" + p.id] || 0),
+              };
+            });
+          const payload = {
+            id: sid,
+            volume_gb: Number(d.volume_gb),
+            expiry_mode: d.expiry_mode,
+            targets,
+          };
+          if (d.expiry_mode === "days_from_now" || d.expiry_mode === "delta_days")
+            payload.days = Number(d.days);
+          if (d.expiry_mode === "date") payload.date = d.date;
+          await write("subscription_update", payload);
+        },
+        "save",
+      );
+
+  const html = `<div class="ud-stats">
+    <div class="ud-stat"><small>${label("status")}</small><b style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">${status(sub.status)}</b><small style="margin-top:4px"><bdi>${esc(sub.user_name)}</bdi> · <span class="mono ltr">${sub.telegram_id}</span></small></div>
+    <div class="ud-stat"><small>${label("used")} / ${label("total")}</small><b class="ltr">${esc(usageLabel)}</b></div>
+    <div class="ud-stat"><small>${label("expires")}</small><b>${esc(expiryLabel)}</b></div>
+    <div class="ud-stat"><small>${label("activePanels")}</small><b>${activeLinks.length}</b>${dnsIps.length ? `<small class="mono ltr" style="margin-top:4px">${esc(dnsIps.join(" · "))}</small>` : ""}</div>
+  </div>
+  ${quickActionsHtml}
+  <h3 class="sub-section-title">${label("liveStatus")}</h3>
+  ${panelCardsHtml}
+  <h3 class="sub-section-title">${label("editSub")}</h3>
+  ${editFormHtml}`;
+
+  show("manageSub", html, true);
+  modal.querySelector(".modal-head h2").textContent = `${sub.plan_name} · ${sub.id}`;
+
+  if (sub.pending_order) return;
+
+  const f = modal.querySelector("form");
+  const submitBtn = f.querySelector('button[type="submit"]');
+  const expiryExtra = $("#subExpiryExtra", modal);
+  const bundleHint = $("#subBundleHint", modal);
+  const failedAttachedPanels = new Set();
+
+  const syncSubmitState = () => {
+    if (submitBtn) submitBtn.disabled = failedAttachedPanels.size > 0;
+  };
+  const syncBundleHint = () => {
+    if (!bundleHint) return;
+    const kinds = new Set(
+      panels
+        .filter((p) => f.elements["panel" + p.id]?.checked)
+        .map((p) => p.kind),
+    );
+    bundleHint.hidden = kinds.size < 2;
+  };
+  const syncExpiryExtra = () => {
+    const modeVal = f.elements.expiry_mode.value;
+    if (modeVal === "days_from_now")
+      expiryExtra.innerHTML = input("days", "days", 30, "number", true, 'min="1" max="36500"');
+    else if (modeVal === "delta_days")
+      expiryExtra.innerHTML = input("days", "deltaDays", 7, "number", true, 'min="-36500" max="36500"');
+    else if (modeVal === "date")
+      expiryExtra.innerHTML = input("date", "expiresAt", new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10), "date", true);
+    else expiryExtra.innerHTML = "";
+  };
+  f.elements.expiry_mode.onchange = syncExpiryExtra;
+  syncExpiryExtra();
+  syncBundleHint();
+
+  const loadTargetOptions = async (p) => {
+    const checkbox = f.elements["panel" + p.id];
+    const container = $("#subTarget" + p.id, modal);
+    const attached = activeLinks.find((l) => l.panel_id === p.id);
+    if (!checkbox.checked) {
+      failedAttachedPanels.delete(p.id);
+      container.innerHTML = "";
+      syncBundleHint();
+      syncSubmitState();
+      return;
+    }
+    container.innerHTML = '<div class="loading"></div>';
+    try {
+      const ids = await api("options?id=" + p.id);
+      failedAttachedPanels.delete(p.id);
+      const dns = p.kind === "dn3-ui";
+      const initialIds = dns
+        ? (attached?.live?.actual_groups ?? attached?.group_ids ?? [])
+        : (attached?.live?.actual_inbound_ids ?? attached?.inbound_ids ?? []);
+      const allSelected = dns
+        ? attached
+          ? (attached.live?.actual_all_groups ?? (initialIds.length === 0))
+          : false
+        : false;
+      const speedVal = dns ? (attached?.live?.actual_speed_mbps ?? attached?.speed_mbps ?? 0) : 0;
+      const resetVal = dns ? (attached?.live?.actual_reset ?? attached?.reset_mode ?? "never") : "never";
+      container.innerHTML = `<fieldset><legend>${label(dns ? "groups" : "inbounds")}</legend>${ids
+        .map(
+          (o) =>
+            `<label class="check"><input type="checkbox" name="ids${p.id}" value="${o.id}" ${initialIds.includes(o.id) ? "checked" : ""}>${esc(o.name)} #${o.id}</label>`,
+        )
+        .join("")}${
+        dns
+          ? input("all" + p.id, "allGroups", allSelected, "checkbox") +
+            input("speed" + p.id, "speed", speedVal, "number", true, 'step="any" min="0"') +
+            select("mode" + p.id, "reset", ["never", "day", "week", "month"], resetVal)
+          : ""
+      }</fieldset>`;
+    } catch (err) {
+      container.innerHTML = `<div class="sub-warn-banner">${label(err.message)}</div>`;
+      if (attached) {
+        // Never silently uncheck an already-attached panel whose live options failed to load.
+        failedAttachedPanels.add(p.id);
+      } else {
+        checkbox.checked = false;
+      }
+    }
+    syncBundleHint();
+    syncSubmitState();
+  };
+
+  for (const p of panels) {
+    const checkbox = f.elements["panel" + p.id];
+    checkbox.onchange = () => loadTargetOptions(p);
+    if (checkbox.checked) await loadTargetOptions(p);
+  }
 }
 
 async function editor(k, x) {

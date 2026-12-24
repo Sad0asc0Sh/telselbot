@@ -790,3 +790,215 @@ it("alerts the owner on panel outage and recovery transitions and sends deduplic
     .filter((c) => c.path.endsWith("/sendMessage") && c.body.chat_id === 1);
   expect(volAlerts2).toHaveLength(1);
 });
+
+it("hides DNS group chips when dsub_show_dns_groups is disabled while keeping IP registration and endpoints", async () => {
+  const { e } = await store(false);
+  const o = await checkout(e, 1, { method: "wallet", plan: 1, key: "dns-vis" });
+  const sub = await service(e, o.id);
+  const fetchPortal = async () =>
+    (
+      await app.fetch(
+        new Request(e.PUBLIC_URL + "/s/" + sub.sub_token + "?view=page", {
+          headers: { "cf-connecting-ip": "192.0.2.1" },
+        }),
+        e,
+        { waitUntil: () => undefined } as unknown as ExecutionContext,
+      )
+    ).text();
+
+  const shownHtml = await fetchPortal();
+  expect(shownHtml).toContain("dns-chips");
+  expect(shownHtml).toContain("Media");
+  expect(shownHtml).toContain("9.9.9.9");
+  expect(shownHtml).toContain("dns-ingress.example.net");
+
+  await saveSettings(e, { dsub_show_dns_groups: false });
+  const hiddenHtml = await fetchPortal();
+  expect(hiddenHtml).not.toContain("dns-chips");
+  expect(hiddenHtml).not.toContain(">Media<");
+  expect(hiddenHtml).toContain("9.9.9.9");
+  expect(hiddenHtml).toContain("dns-ingress.example.net");
+  expect(hiddenHtml).toContain("data-link=");
+});
+
+it("edits live subscriptions across inbounds, DNS groups, expiry, Single↔Bundle transitions, renewals, and quick actions", async () => {
+  const e = env();
+  const mock = panels({
+    inbounds: [
+      { id: 2, remark: "IN-2", enable: true },
+      { id: 3, remark: "IN-3", enable: true },
+      { id: 4, remark: "IN-4", enable: true },
+    ],
+    groups: [
+      { id: 2, name: "Media", enabled: true },
+      { id: 5, name: "Games", enabled: true },
+    ],
+  });
+  await seed(e, false); // Start with DNS-only plan (panel 1)
+  await adjust(e, 1, 1000, "seed");
+  await saveSettings(e, { backup_enabled: false });
+
+  const o = await checkout(e, 1, { method: "wallet", plan: 1, key: "sub-edit" });
+  await activate(e, o.id, 1, "198.51.100.7");
+
+  // Orders list exposes enriched subscription metadata
+  const ordersList = (await adminRead(e, "orders", o.id)) as Array<Record<string, unknown>>;
+  expect(ordersList[0]).toMatchObject({
+    id: o.id,
+    subscription_id: o.id,
+    sub_status: "active",
+    sub_token: expect.any(String),
+  });
+
+  // Read live subscription state
+  const detail = (await adminRead(e, "subscription", o.id)) as {
+    subscription: { id: string; status: string; quota_bytes: number | null };
+    links: Array<{ panel_id: number; kind: string; live: { reachable: boolean; actual_groups?: number[] } }>;
+    panels: Array<{ id: number }>;
+  };
+  expect(detail.links).toHaveLength(1);
+  expect(detail.links[0].live).toMatchObject({
+    reachable: true,
+    actual_groups: [2],
+  });
+
+  // Reject editing when an order is in flight for the subscription
+  await run(
+    e,
+    `INSERT INTO orders(id,telegram_id,request_key,kind,plan_id,subscription_id,amount,method,status,snapshot,created_at,updated_at)
+     VALUES('inflight-sub',1,'inflight-k','renew',1,?,100,'card','pending','{}',1,1)`,
+    o.id,
+  );
+  await expect(
+    adminWrite(e, "subscription_update", {
+      id: o.id,
+      volume_gb: 30,
+      expiry_mode: "keep",
+      targets: [{ panel_id: 1, group_ids: [2, 5], all_groups: false, speed_mbps: 5, reset_mode: "week" }],
+    }),
+  ).rejects.toMatchObject({ code: "busy", status: 409 });
+  await run(e, "DELETE FROM orders WHERE id='inflight-sub'");
+
+  // Single (DNS) -> Bundle (DNS + VPN), editing DNS groups/speed/reset & adding 3X-UI panel
+  await adminWrite(e, "subscription_update", {
+    id: o.id,
+    volume_gb: 40,
+    expiry_mode: "days_from_now",
+    days: 45,
+    targets: [
+      { panel_id: 1, group_ids: [5], all_groups: false, speed_mbps: 10, reset_mode: "month" },
+      { panel_id: 2, inbound_ids: [2, 3] },
+    ],
+  }, "web");
+  expect((await service(e, o.id)).quota_bytes).toBe(40 * GiB);
+  expect(mock.clients[0]).toMatchObject({
+    groups: [5],
+    all_groups: false,
+    speed_mbps: 0, // pooled bundle zeroes speed_mbps/reset on panel
+    reset: "never",
+  });
+  expect(await links(e, o.id)).toHaveLength(2);
+
+  // Sync 3X-UI inbounds: verify /attach is called BEFORE /detach and portal cache busts
+  const beforeSyncCalls = mock.calls.length;
+  await adminWrite(e, "subscription_update", {
+    id: o.id,
+    volume_gb: 40,
+    expiry_mode: "keep",
+    targets: [
+      { panel_id: 1, group_ids: [], all_groups: true, speed_mbps: 0, reset_mode: "never" },
+      { panel_id: 2, inbound_ids: [3, 4] },
+    ],
+  }, "web");
+  const syncCalls = mock.calls.slice(beforeSyncCalls);
+  const attachIdx = syncCalls.findIndex((c) => c.path.endsWith("/attach"));
+  const detachIdx = syncCalls.findIndex((c) => c.path.endsWith("/detach"));
+  expect(attachIdx).toBeGreaterThanOrEqual(0);
+  expect(detachIdx).toBeGreaterThan(attachIdx);
+  expect(syncCalls[attachIdx].body).toEqual({ inboundIds: [4] });
+  expect(syncCalls[detachIdx].body).toEqual({ inboundIds: [2] });
+  expect(mock.vpnInbounds()).toEqual([3, 4]);
+  expect(mock.clients[0].all_groups).toBe(true);
+  const vpnLink = (await links(e, o.id)).find((l) => l.kind === "3x-ui")!;
+  expect(JSON.parse(vpnLink.inbound_ids)).toEqual([3, 4]);
+
+  // Renewal works seamlessly on the customized bundle
+  const renewalOrder = await checkout(e, 1, {
+    subscription: o.id,
+    method: "wallet",
+    mode: "incremental",
+    key: "renew-custom-bundle",
+  });
+  expect(renewalOrder.status).toBe("fulfilled");
+
+  // Quick actions: toggle disable/enable, reset usage, revoke access
+  mock.setTraffic(5 * GiB, 3 * GiB);
+  mock.clients[0].used_bytes = 2 * GB;
+  await adminWrite(e, "subscription_toggle", { id: o.id, enabled: false }, "web");
+  expect(mock.vpn().enable).toBe(false);
+  expect(mock.clients[0].enabled).toBe(false);
+
+  await adminWrite(e, "subscription_toggle", { id: o.id, enabled: true }, "web");
+  expect(mock.vpn().enable).toBe(true);
+  expect(mock.clients[0].enabled).toBe(true);
+
+  await adminWrite(e, "subscription_reset", { id: o.id }, "web");
+  expect(mock.clients[0].used_bytes).toBe(0);
+  for (const l of await links(e, o.id)) {
+    expect(l.metered_bytes).toBe(0);
+    expect(l.counter_bytes).toBe(0);
+  }
+
+  const prevToken = (await service(e, o.id)).sub_token;
+  await adminWrite(e, "subscription_revoke", { id: o.id }, "web");
+  expect((await service(e, o.id)).sub_token).not.toBe(prevToken);
+
+  // Bundle -> Single (remove DNS panel 1), verify deleted link hidden & panel deleted
+  await adminWrite(e, "subscription_update", {
+    id: o.id,
+    volume_gb: 25,
+    expiry_mode: "delta_days",
+    days: 10,
+    targets: [{ panel_id: 2, inbound_ids: [3, 4] }],
+  }, "web");
+  expect((await service(e, o.id)).quota_bytes).toBeNull();
+  expect(mock.clients).toHaveLength(0);
+  expect(await links(e, o.id)).toHaveLength(1);
+  expect(await links(e, o.id, true)).toHaveLength(2);
+  expect(mock.vpn().totalGB).toBe(25 * GiB);
+
+  // Re-adding previously removed DNS panel 1 succeeds cleanly without UNIQUE conflict
+  await adminWrite(e, "subscription_update", {
+    id: o.id,
+    volume_gb: 30,
+    expiry_mode: "unlimited",
+    targets: [
+      { panel_id: 1, group_ids: [2], all_groups: false, speed_mbps: 0, reset_mode: "never" },
+      { panel_id: 2, inbound_ids: [3, 4] },
+    ],
+  }, "web");
+  expect((await service(e, o.id)).quota_bytes).toBe(30 * GiB);
+  expect(await links(e, o.id)).toHaveLength(2);
+  expect(mock.vpn().expiryTime).toBe(0);
+
+  // Verify reviving an expired subscription via days_from_now
+  await run(e, "UPDATE subscriptions SET status='expired' WHERE id=?", o.id);
+  await run(
+    e,
+    "UPDATE subscription_links SET status='expired', expires_at=? WHERE subscription_id=? AND panel_id=2",
+    Date.now() - DAY,
+    o.id,
+  );
+  await adminWrite(e, "subscription_update", {
+    id: o.id,
+    volume_gb: 30,
+    expiry_mode: "days_from_now",
+    days: 15,
+    targets: [
+      { panel_id: 1, group_ids: [2], all_groups: false, speed_mbps: 0, reset_mode: "never" },
+      { panel_id: 2, inbound_ids: [3, 4] },
+    ],
+  }, "web");
+  expect((await service(e, o.id)).status).toBe("active");
+  expect(mock.vpn().expiryTime).toBeGreaterThan(Date.now() + 14 * DAY);
+});

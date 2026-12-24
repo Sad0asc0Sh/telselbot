@@ -28,6 +28,15 @@ import { saveSettings, settings, schema } from "../config/settings-schema";
 import { dict, languages, updateLanguage } from "../i18n";
 import { setMenuButton } from "../telegram/api";
 import { expirePortalSession } from "./portal-access";
+import {
+  getAdminSubscription,
+  resetServiceUsage,
+  updateSubscription,
+} from "./subscription-admin";
+import {
+  revokeServiceAccess,
+  toggleServiceEnabled,
+} from "./subscriptions";
 import { ticket, messages, setTicketStatus } from "./tickets";
 import { toJalaliMonthDay, tehranDayStart } from "../utils/jalali";
 import { DAY } from "../core";
@@ -374,6 +383,7 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0, arch
     );
   if (key === "options") return options(e, integer(id), true);
   if (key === "messages") return messages(e, integer(id));
+  if (key === "subscription") return getAdminSubscription(e, field(id));
   if (key === "user") {
     const uid = integer(id);
     const [profile, servicesList, ordersList, txs] = await Promise.all([
@@ -432,7 +442,7 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0, arch
   }
   if (key === "orders") {
     const q = id?.trim();
-    const select = `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,COALESCE(p.name, CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot, '$.plan.name') END) AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id,o.archived_at FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id WHERE o.archived_at IS ${archived ? "NOT " : ""}NULL`;
+    const select = `SELECT o.id,o.telegram_id,u.name AS user_name,o.kind,COALESCE(p.name, CASE WHEN json_valid(o.snapshot) THEN json_extract(o.snapshot, '$.plan.name') END) AS plan_name,o.amount,o.method,o.status,o.receipt,o.photo,o.created_at,o.subscription_id,o.archived_at,s.status AS sub_status,s.sub_token AS sub_token,pa.alias AS portal_alias FROM orders o LEFT JOIN users u ON u.telegram_id=o.telegram_id LEFT JOIN plans p ON p.id=o.plan_id LEFT JOIN subscriptions s ON s.id=o.subscription_id LEFT JOIN portal_access pa ON pa.subscription_id=s.id WHERE o.archived_at IS ${archived ? "NOT " : ""}NULL`;
     if (!q)
       return rows(e, `${select} ORDER BY ${archived ? "o.archived_at" : "o.created_at"} DESC,o.id DESC LIMIT 40 OFFSET ?`, offset);
     if (
@@ -555,7 +565,12 @@ export async function removeService(e: Env, sid: string) {
     );
   }
 }
-export async function adminWrite(e: Env, key: string, d: Data) {
+export async function adminWrite(
+  e: Env,
+  key: string,
+  d: Data,
+  actor = "admin",
+) {
   switch (key) {
     case "settings": {
       const previous = Object.hasOwn(d, "miniapp_enabled")
@@ -633,6 +648,21 @@ export async function adminWrite(e: Env, key: string, d: Data) {
     case "delete":
       await removeService(e, field(d.id));
       break;
+    case "subscription_update":
+      return updateSubscription(e, field(d.id), d, actor);
+    case "subscription_toggle": {
+      const enable = Boolean(d.enabled);
+      await toggleServiceEnabled(e, field(d.id), enable, actor, true);
+      return {
+        status: enable ? "serviceEnabledMsg" : "serviceDisabledMsg",
+      };
+    }
+    case "subscription_reset":
+      return resetServiceUsage(e, field(d.id), actor);
+    case "subscription_revoke": {
+      const res = await revokeServiceAccess(e, field(d.id), actor, true);
+      return { ...res, status: "cutAccessDone" };
+    }
     case "reply":
       return ticket(e, 0, integer(d.id), field(d.body, 1800), true);
     case "close":

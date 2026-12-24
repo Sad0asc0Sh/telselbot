@@ -30,7 +30,7 @@ export async function edgeDnsLeases(c: Context<App>) {
         AND (l.ip_expires_at=0 OR l.ip_expires_at>?)
         AND (s.quota_bytes IS NULL OR s.quota_bytes=0 OR
           s.quota_bytes>(SELECT COALESCE(SUM(x.metered_bytes),0)
-            FROM subscription_links x WHERE x.subscription_id=s.id))
+            FROM subscription_links x WHERE x.subscription_id=s.id AND x.status!='deleted'))
         AND (s.quota_bytes IS NOT NULL OR l.volume_gb=0 OR l.metered_bytes<l.volume_gb*?)
         AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.subscription_id=s.id
           AND o.kind='renew' AND o.status IN ('processing','failed'))

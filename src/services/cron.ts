@@ -363,7 +363,7 @@ async function reminders(e: Env, s: Settings, now: number) {
               COALESCE(SUM(l.metered_bytes),0) AS used_bytes,
               COALESCE(MAX(l.expires_at),0) AS max_exp
          FROM subscriptions s
-         JOIN subscription_links l ON l.subscription_id=s.id
+         JOIN subscription_links l ON l.subscription_id=s.id AND l.status!='deleted'
          JOIN users u ON u.telegram_id=s.telegram_id
          JOIN plans p ON p.id=s.plan_id
         WHERE s.status='active' AND s.quota_bytes>0 AND p.trial=0

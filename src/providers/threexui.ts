@@ -262,6 +262,57 @@ export class ThreeXUI
   async setEnabled(email: string, enable: boolean) {
     await this.updateClient(email, { enable });
   }
+  async attachInbounds(email: string, inboundIds: number[]) {
+    if (!inboundIds.length) return;
+    await this.api("/clients/" + segment(email) + "/attach", "POST", {
+      inboundIds,
+    });
+  }
+  async detachInbounds(email: string, inboundIds: number[]) {
+    if (!inboundIds.length) return;
+    await this.api("/clients/" + segment(email) + "/detach", "POST", {
+      inboundIds,
+    });
+  }
+  async syncInbounds(
+    email: string,
+    desiredInboundIds: number[],
+    fallbackCurrentIds: number[],
+    current?: Client & { inboundIds?: number[] },
+  ) {
+    check(
+      desiredInboundIds.length > 0 &&
+        desiredInboundIds.every((id) => Number.isInteger(id) && id > 0),
+    );
+    const existingIds = current?.inboundIds ?? fallbackCurrentIds;
+    const toAttach = desiredInboundIds.filter(
+      (id) => !existingIds.includes(id),
+    );
+    const toDetach = existingIds.filter(
+      (id) => !desiredInboundIds.includes(id),
+    );
+    // Attach new inbounds before detaching old ones so the client never drops to 0 inbounds.
+    await this.attachInbounds(email, toAttach);
+    await this.detachInbounds(email, toDetach);
+  }
+  async updateLimits(
+    email: string,
+    change: {
+      totalGB?: number;
+      expiryTime?: number;
+      enable?: boolean;
+      pooled?: boolean;
+    },
+    current?: Client & { inboundIds?: number[] },
+  ) {
+    const patch: Partial<Client> = {
+      ...(change.pooled ? fixedQuota : {}),
+    };
+    if (change.totalGB !== undefined) patch.totalGB = change.totalGB;
+    if (change.expiryTime !== undefined) patch.expiryTime = change.expiryTime;
+    if (change.enable !== undefined) patch.enable = change.enable;
+    await this.updateClient(email, patch, current);
+  }
   async revokeCredentials(email: string) {
     const current = await this.getClient(email);
     const id = crypto.randomUUID();

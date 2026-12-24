@@ -9,12 +9,13 @@ import {
   rows,
   run,
   type Env,
+  type Link,
   type Plan,
   type Target,
 } from "../core";
 import { settings, on, type Settings } from "../config/settings-schema";
 import { getOrder, orderByKey, place, settle, type Order } from "../financial";
-import { finalizePaidOrder, service, links, type Snapshot } from "./fulfill";
+import { finalizePaidOrder, service, type Snapshot } from "./fulfill";
 import { httpGateway } from "./gateway";
 import { btn, escHtml, send } from "../telegram/api";
 import { locale } from "../i18n";
@@ -93,26 +94,47 @@ export async function checkout(
         : method !== "trial",
       "disabled",
     );
-    const targets = await rows<Target & { enabled: number }>(
-      e,
-      "SELECT t.*,p.kind,p.enabled FROM plan_targets t JOIN panels p ON p.id=t.panel_id WHERE t.plan_id=? LIMIT 4",
-      planId,
-    );
-    check(
-      targets.length && targets.length <= 3 && targets.every((t) => t.enabled),
-      "setup",
-    );
+    let targets: (Target & { enabled: number })[];
     if (sid) {
-      const existing = await links(e, sid);
+      const existing = await rows<Link & { panel_enabled: number }>(
+        e,
+        `SELECT l.*,p.kind,p.enabled AS panel_enabled
+           FROM subscription_links l JOIN panels p ON p.id=l.panel_id
+          WHERE l.subscription_id=? AND l.status!='deleted'
+          ORDER BY l.id LIMIT 4`,
+        sid,
+      );
       check(
-        existing.length === targets.length &&
-          existing.every(
-            (l) =>
-              !["deleted", "processing"].includes(l.status) &&
-              targets.some((t) => t.panel_id === l.panel_id),
-          ),
+        existing.length >= 1 &&
+          existing.length <= 3 &&
+          existing.every((l) => !["deleted", "processing"].includes(l.status)),
         "conflict",
         409,
+      );
+      check(
+        existing.every((l) => l.panel_enabled),
+        "setup",
+      );
+      targets = existing.map((l) => ({
+        panel_id: l.panel_id,
+        inbound_ids: l.inbound_ids,
+        group_ids: l.group_ids,
+        speed_mbps: l.speed_mbps,
+        reset_mode: l.reset_mode,
+        kind: l.kind,
+        enabled: l.panel_enabled,
+      }));
+    } else {
+      targets = await rows<Target & { enabled: number }>(
+        e,
+        "SELECT t.*,p.kind,p.enabled FROM plan_targets t JOIN panels p ON p.id=t.panel_id WHERE t.plan_id=? LIMIT 4",
+        planId,
+      );
+      check(
+        targets.length &&
+          targets.length <= 3 &&
+          targets.every((t) => t.enabled),
+        "setup",
       );
     }
     snapshot = JSON.stringify({ plan, targets, mode });

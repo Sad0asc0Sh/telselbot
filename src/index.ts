@@ -254,6 +254,7 @@ app.post("/api/admin/:resource", async (c) =>
       c.env,
       c.req.param("resource"),
       await c.req.json<Record<string, unknown>>(),
+      c.get("actor"),
     )) ?? { ok: true },
   ),
 );
@@ -289,9 +290,9 @@ app.get("/api/miniapp/me", async (c) => {
     rows(
       e,
       `SELECT s.id,s.status,s.sub_token,s.quota_bytes,p.name,p.price,p.volume_gb,p.duration_days,(p.trial=1 OR o.kind='trial') AS trial,
-         (SELECT MIN(NULLIF(l.expires_at,0)) FROM subscription_links l WHERE l.subscription_id=s.id AND l.expires_at>0) AS expires_at,
-         (SELECT MAX(CASE WHEN pn.kind='dn3-ui' THEN 1 ELSE 0 END) FROM subscription_links l JOIN panels pn ON pn.id=l.panel_id WHERE l.subscription_id=s.id) AS has_dns,
-         (SELECT MAX(CASE WHEN pn.kind='3x-ui' THEN 1 ELSE 0 END) FROM subscription_links l JOIN panels pn ON pn.id=l.panel_id WHERE l.subscription_id=s.id) AS has_vpn
+         (SELECT MIN(NULLIF(l.expires_at,0)) FROM subscription_links l WHERE l.subscription_id=s.id AND l.status!='deleted' AND l.expires_at>0) AS expires_at,
+         (SELECT MAX(CASE WHEN pn.kind='dn3-ui' THEN 1 ELSE 0 END) FROM subscription_links l JOIN panels pn ON pn.id=l.panel_id WHERE l.subscription_id=s.id AND l.status!='deleted') AS has_dns,
+         (SELECT MAX(CASE WHEN pn.kind='3x-ui' THEN 1 ELSE 0 END) FROM subscription_links l JOIN panels pn ON pn.id=l.panel_id WHERE l.subscription_id=s.id AND l.status!='deleted') AS has_vpn
          FROM subscriptions s
          JOIN plans p ON p.id=s.plan_id JOIN orders o ON o.id=s.order_id WHERE s.telegram_id=? AND s.status!='deleted'
          ORDER BY s.created_at DESC LIMIT 30 OFFSET ?`,

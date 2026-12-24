@@ -1017,6 +1017,36 @@ tbody tr:hover { background: var(--surface-2); }
 .ud-stat small { display: block; font-size: 11px; color: var(--muted); }
 .ud-stat b { font-size: 14px; font-family: var(--font-mono); }
 
+/* Subscription Manager Modal */
+.sub-section-title { margin: 14px 0 8px; font-size: 14px; font-weight: 800; color: var(--ink); }
+.sub-panel-list { display: grid; gap: 8px; margin-bottom: 12px; }
+.sub-panel-card {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+.sub-panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.sub-panel-meta b { color: var(--ink); }
+.sub-warn-banner {
+  background: var(--amber-soft);
+  color: var(--ink);
+  border: 1px solid var(--amber);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 13px;
+  margin: 8px 0 12px;
+}
+.sub-target-block { min-width: 0; }
+
 @media (max-width: 1080px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dash-split, .settings-layout { grid-template-columns: 1fr; }
