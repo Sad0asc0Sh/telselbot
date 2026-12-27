@@ -11,6 +11,7 @@ import {
   run,
   seal,
   type Env,
+  type Panel,
 } from "../core";
 import { settings } from "../config/settings-schema";
 import { provider } from "../providers";
@@ -144,7 +145,7 @@ function matchSnapshotSchema(
     ) ?? null
   );
 }
-export async function restore(e: Env, file: string) {
+export async function restore(e: Env, file: string, mapping?: string) {
   check(file.length <= 10000000, "large", 413);
   let doc: {
     version: number;
@@ -171,6 +172,22 @@ export async function restore(e: Env, file: string) {
       doc.data.length === savedTables.length,
   );
   const { cols: match, legacy } = matched;
+  if (mapping !== undefined) {
+    const index = savedTables.indexOf("panels");
+    const cols = match[index];
+    const records = JSON.parse(doc.data[index]) as unknown[][];
+    const targets = await recoveryTargets(e, cols, records);
+    check(targets.every(t => t.destination) &&
+      JSON.stringify(targets.map(t => t.info)) === mapping, "conflict", 409);
+    for (const [i, target] of targets.entries()) {
+      const destination = target.destination!;
+      const panel = await provider(e, destination.id, true);
+      check(await panel.testConnection(), "upstream", 502);
+      for (const col of ["base_url","sub_base_url","token","dns_endpoints"] as const)
+        if (cols.includes(col)) records[i][cols.indexOf(col)] = destination[col];
+    }
+    doc.data[index] = JSON.stringify(records);
+  }
   // Database identifiers come exclusively from the local schema. The file contains only bound data.
   const inserts = savedTables.map((t, i) => {
     const value = doc.data[i];
@@ -203,12 +220,39 @@ export async function restore(e: Env, file: string) {
         ]
       : []),
   ]);
+  const restored = await rows<{id:number}>(e,"SELECT id FROM panels");
   await Promise.all(
-    ["settings", "languages"].map((k) =>
+    ["settings", "languages", ...restored.flatMap(p=>["dns:"+p.id,"options:"+p.id])].map((k) =>
       e.CACHE.delete(k).catch(() => undefined),
     ),
   );
   return { ok: true };
+}
+
+async function recoveryTargets(e:Env, cols:string[], records:unknown[][]) {
+  const panels = await rows<Panel>(e,"SELECT * FROM panels");
+  const used = new Set<number>();
+  return records.map(row=>{
+    const source=Object.fromEntries(cols.map((col,i)=>[col,row[i]]));
+    check(typeof source.id==="number" && Number.isSafeInteger(source.id) &&
+      typeof source.name==="string" && ["3x-ui","dn3-ui"].includes(String(source.kind)));
+    const matches=panels.filter(p=>p.name===source.name && p.kind===source.kind);
+    const destination=matches.length===1 ? matches[0] : undefined;
+    if(destination) {
+      check(!used.has(destination.id),"conflict",409);
+      used.add(destination.id);
+    }
+    return {destination,info:{id:source.id,name:source.name,kind:source.kind,
+      target:destination?.id || null,host:destination ? new URL(destination.base_url).host : null}};
+  });
+}
+
+export async function recoveryPlan(e:Env,file:string) {
+  const preview=await inspectSnapshot(e,file);
+  const doc=JSON.parse(await open(e,JSON.parse(file).encrypted,"store-snapshot-v1"));
+  const i=doc.tables.indexOf("panels");
+  const targets=await recoveryTargets(e,doc.schema[i],JSON.parse(doc.data[i]));
+  return {preview,panels:targets.map(t=>t.info)};
 }
 export interface SnapshotPreview {
   created: number;
@@ -572,10 +616,11 @@ export async function restoreFile(
   id: number,
   file: Blob,
   password = "",
+  mapping?: string,
 ) {
   if (!id) {
     check(file.size <= 10000000, "large", 413);
-    return restore(e, await file.text());
+    return restore(e, await file.text(), mapping);
   }
   const p = await provider(e, id, true);
   check(

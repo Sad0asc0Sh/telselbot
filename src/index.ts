@@ -42,6 +42,7 @@ import { metered } from "./services/quota";
 import { adminRead, adminWrite } from "./services/admin";
 import {
   backupFile,
+  recoveryPlan,
   guarded,
   restoreFile,
   sendBackup,
@@ -85,7 +86,7 @@ const receiptBody = bodyLimit({
 app.use("*", async (c, next) => {
   if (c.req.method === "POST") {
     if (c.req.path === "/api/miniapp/receipt") return receiptBody(c, next);
-    if (c.req.path !== "/api/admin/restore") return smallBody(c, next);
+    if (!["/api/admin/restore","/api/admin/recovery-plan"].includes(c.req.path)) return smallBody(c, next);
   }
   return next();
 });
@@ -196,6 +197,14 @@ app.post("/api/admin/backup", async (c) => {
   );
   return c.json({ ok: true });
 });
+app.post("/api/admin/recovery-plan", async (c) => {
+  check(["web", c.env.OWNER_ID].includes(c.get("actor")), "auth", 403);
+  const size = Number(c.req.header("content-length"));
+  check(size>0 && size<10100000,"large",413);
+  const file=(await c.req.formData()).get("file");
+  check(file instanceof Blob && file.size<=10000000);
+  return c.json(await recoveryPlan(c.env,await file.text()));
+});
 app.post("/api/admin/restore", async (c) => {
   check(
     c.req.header("X-Confirm-Restore") === "replace" &&
@@ -218,6 +227,7 @@ app.post("/api/admin/restore", async (c) => {
       integer(c.req.query("panel") || 0, 0),
       file,
       String(data.get("password") || ""),
+      data.has("mapping") ? String(data.get("mapping")) : undefined,
     ),
   );
 });

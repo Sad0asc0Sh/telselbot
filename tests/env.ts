@@ -7,10 +7,10 @@ export const migrations = () =>
     .filter((name) => name.endsWith(".sql"))
     .sort()
     .map((name) => readFileSync("migrations/" + name, "utf8"));
-export function env() {
+export function env(initialize = true) {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON;");
-  for (const sql of migrations()) db.exec(sql);
+  if (initialize) for (const sql of migrations()) db.exec(sql);
   function stmt(sql: string, args: unknown[] = []) {
     const all = () => {
       const results = db.prepare(sql).all(...(args as never[]));

@@ -1,7 +1,8 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "telselbot",
-  "main": "src/index.ts",
+  "main": "src/cloud.ts",
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["fetch_redirect_error"],
   "keep_vars": true,

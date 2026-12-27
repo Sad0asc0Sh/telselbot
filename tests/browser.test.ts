@@ -45,6 +45,7 @@ it.skipIf(!existsSync(browserPath))(
             "mini",
             "qr.js",
             "app.js",
+            "recovery.js",
             "portal.js",
             "portal.css",
             "bg-grid.js",
@@ -61,8 +62,10 @@ it.skipIf(!existsSync(browserPath))(
           });
         const headers = new Headers(await r.allHeaders());
         headers.set("cf-connecting-ip", "192.0.2.1");
+        const postData = r.postDataBuffer();
+        if(postData && !headers.has("content-length"))headers.set("content-length",String(postData.length));
         const res = await app.fetch(
-          new Request(url, { method: r.method(), headers, body: r.postData() }),
+          new Request(url, { method: r.method(), headers, body: postData ? new Uint8Array(postData) : undefined }),
           e,
           {
             waitUntil: (p: Promise<unknown>) => tasks.push(p),
@@ -250,6 +253,29 @@ it.skipIf(!existsSync(browserPath))(
       expect(await p.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
       await p.setViewportSize({ width: 1280, height: 800 });
       await p.selectOption("#lang", "en");
+      await p.locator("aside").getByText("Backup", { exact: true }).click();
+      await p.getByText("Single-file migration", {exact:true}).waitFor();
+      const upstream = mock.api.getMockImplementation()!;
+      mock.api.mockImplementation(async (url,opts)=>{
+        if (url.endsWith("/server/getDb")) return new Response("SQLite format 3\0demo");
+        if (url.endsWith("/api/v1/backup"))
+          return new Response(new Uint8Array([40,181,47,253,1]));
+        return upstream(url,opts);
+      });
+      const createBackup = p.locator("form").filter({hasText:"Create migration file"});
+      await createBackup.locator("input[name=pass]").fill("temporary-test-archive-key");
+      const [download] = await Promise.all([
+        p.waitForEvent("download",{timeout:6000}),
+        createBackup.locator("[type=submit]").click(),
+      ]);
+      expect(download.suggestedFilename()).toMatch(/\.telsel$/);
+      const recover = p.locator("form").filter({hasText:"Review recovery"});
+      await recover.locator("input[name=pass]").fill("temporary-test-archive-key");
+      await recover.locator("input[type=file]").setInputFiles(await download.path());
+      await recover.locator("[type=submit]").click();
+      await p.locator("dialog").getByText(/dns\.example/).waitFor();
+      await p.locator("dialog").getByText("Cancel",{exact:true}).click();
+      mock.api.mockImplementation(upstream);
       await p.locator("aside").getByText("Panels", { exact: true }).click();
       await p
         .getByText("dn3-ui · dn3-ui")

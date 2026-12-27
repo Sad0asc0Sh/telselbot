@@ -1,5 +1,11 @@
 # Telselbot
 
+**[راهنمای فارسی استقرار روی Cloudflare Workers و بکاپ یک‌فایلی](docs/deployment-fa.md)** · [ابزار اختیاری تنظیمات](Telsel-Setup.cmd)
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Sad0asc0Sh/telselbot)
+
+مدیریت، ربات و صفحهٔ اشتراک همگی روی Cloudflare Workers اجرا می‌شوند. برای انتشار از مخزن خودتان می‌توانید از [گردش‌کار GitHub Actions](.github/workflows/cloudflare.yml) استفاده کنید.
+
 [فارسی](#فارسی) · [Architecture and limits](ARCHITECTURE.md) · [Admin preview](docs/admin-fa.png) · [Mobile subscription preview](docs/subscription-mobile.png)
 
 One TypeScript Worker serves a Telegram store, **/admin**, **/mini**, payment callbacks and **/s/:token**. D1 owns the ledger and subscriptions. KV is a cache. Only 3X-UI and dn3-ui are supported. The Worker needs no separate application VPS. You still supply reachable VPN and DNS servers. Use a new D1 database. The Python store's SQLite files have a different schema.

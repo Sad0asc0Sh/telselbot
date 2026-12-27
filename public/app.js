@@ -1744,12 +1744,53 @@ async function translationModal(lang) {
 }
 
 async function backupsView() {
+  const recovery = await import("/recovery.js");
+  const save = (blob,prefix,ext=".telsel")=>{
+    const a=document.createElement("a");
+    a.download=prefix+"-"+Date.now()+ext;
+    a.href=URL.createObjectURL(blob);
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  };
+  const progress=name=>{const el=$("#archive-progress");if(el) el.textContent=name;};
+  const password=input("pass","password","","password",true,'minlength="14" autocomplete="off"');
   const list = [
     [0, t.store],
     ...(await api("panels")).map((p) => [p.id, p.name + " · " + p.kind]),
   ];
   const url = () => "?panel=" + $("#panelId").value;
   return `<div class="grid">
+    <div class="card">
+      <div class="card-title">${icon("backup")}${label("archiveTitle")}</div>
+      <p class="muted">${label("archiveHelp")}</p>
+      ${form(password,async(d,f)=>{
+        progress("D1");
+        save(await recovery.capture(api,d.pass,progress),"telsel");
+        f.reset();progress(t.saved);
+      },"archiveSave")}
+      <hr>
+      ${form('<input name="archive" type="file" accept=".telsel" required>'+password+
+        '<select name="scope"><option value="all">'+label("archiveAll")+'</option><option value="store">'+label("archiveStore")+'</option></select>',
+        async(d,f)=>{
+          const full=d.scope==="all";
+          progress("…");
+          const plan=await recovery.planRestore(api,d.archive,d.pass,full);
+          const c=plan.preview.counts;
+          const summary=[new Date(plan.preview.created).toLocaleString(),c.users+" "+t.users,c.subscriptions+" "+t.archiveSubs,
+            full?t.archiveAll:t.archiveStore,...(full?plan.panels.map(p=>p.name+" → "+p.host):[])];
+          progress(summary.join(" · "));
+          confirmDialog("archiveWarning",async()=>{
+            progress("D1");
+            save(await recovery.capture(api,d.pass,progress,full),"before-restore",full?".telsel":".json");
+            await plan.apply(progress);
+            f.reset();progress(t.saved);
+            notice("saved");
+          },true,"RESTORE");
+          const preview=document.createElement("p");preview.textContent=summary.join(" · ");
+          modal.querySelector("form").prepend(preview);
+        },"archivePreview","danger")}
+      <p id="archive-progress" role="status" aria-live="polite"></p>
+    </div>
     <div class="card">
       <div class="card-title" style="margin-bottom:10px">${icon("backup")}${label("backups")}</div>
       <p class="muted" style="margin-bottom:12px">${label("helpBackup")}</p>

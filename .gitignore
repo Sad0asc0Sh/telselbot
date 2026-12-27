@@ -11,3 +11,5 @@ coverage/
 *.tar.zst
 *.backup
 .local/
+wrangler.deployment.json
+*.telsel
