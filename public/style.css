@@ -2009,3 +2009,141 @@ html[data-style="classic"] body.portal .sp-hero {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ==========================================================================
+   DYNAMIC MULTI-DNS BUILDER (ADMIN) & MINI APP DNS ENTRIES
+   ========================================================================== */
+.dns-builder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.dns-rows-list {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.dns-entry-card {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px 13px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.dns-entry-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dns-entry-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dns-flag-preview {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.dns-row-badge {
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+}
+.dns-primary-em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary);
+}
+.dns-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.dns-row-btn {
+  min-width: 32px;
+  width: 32px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 13px;
+}
+.dns-panel-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+.dns-panel-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.dns-panel-chip.is-kariz {
+  background: var(--emerald-soft);
+  border-color: transparent;
+  color: var(--emerald);
+}
+.ma-dns-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.ma-dns-group {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: grid;
+  gap: 6px;
+}
+.ma-dns-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.ma-dns-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ma-dns-row code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.ma-dns-row button {
+  min-height: 30px;
+  width: 30px;
+  padding: 0;
+  flex-shrink: 0;
+}

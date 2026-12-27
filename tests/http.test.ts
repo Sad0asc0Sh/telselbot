@@ -1129,3 +1129,111 @@ it("exports only fresh trusted Kariz IP leases, and withdraws replacements, exha
   expect((await feed()).leases).toEqual([]);
   expect(JSON.stringify(snapshot)).not.toContain(o.id);
 });
+
+it("renders flagged multi-DNS cards in portal and raw output and keeps Kariz edge leases working with DoT/DoH", async () => {
+  const { e, req, path, mock } = await fixture(false);
+  const orig = mock.api.getMockImplementation()!;
+  mock.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    if (String(input).endsWith("/api/v1/settings"))
+      return Response.json({
+        general: { domain: "127.0.0.1", port: 2053, whitelist: true },
+        server_ip: "127.0.0.1",
+        dns: {
+          listeners: [
+            { proto: "udp", enabled: true, port: 53, ip: "127.0.0.1" },
+            { proto: "dot", enabled: true, port: 853, ip: "127.0.0.1" },
+            { proto: "doh", enabled: true, port: 18445, ip: "127.0.0.1" },
+          ],
+        },
+      });
+    return orig(input, options);
+  });
+  const ingress = "87.107.128.233";
+  e.PORTAL_EDGE_ORIGIN = "https://edge.example:2096";
+  e.PORTAL_EDGE_SECRET = "a".repeat(64);
+  await adminWrite(e, "panels", {
+    id: 1,
+    name: "dn3-ui",
+    kind: "dn3-ui",
+    base_url: "https://dns.example/secret",
+    dns_endpoints: {
+      kariz: true,
+      items: [
+        {
+          flag: "DE",
+          label: "Germany Tunnel",
+          dns: ingress,
+          dot: "dns.dgkkala1.ir",
+          doh: "https://dns.dgkkala1.ir/dns-query",
+        },
+        {
+          flag: "US",
+          label: "USA Exit",
+          dns: "13.185.20.13",
+        },
+      ],
+    },
+  });
+  const saved = await one<{ dns_endpoints: string }>(
+    e,
+    "SELECT dns_endpoints FROM panels WHERE id=1",
+  );
+  expect(JSON.parse(saved!.dns_endpoints)).toEqual({
+    dns: ingress,
+    dot: "dns.dgkkala1.ir",
+    doh: "https://dns.dgkkala1.ir/dns-query",
+    kariz: true,
+    items: [
+      {
+        flag: "DE",
+        label: "Germany Tunnel",
+        dns: ingress,
+        dot: "dns.dgkkala1.ir",
+        doh: "https://dns.dgkkala1.ir/dns-query",
+      },
+      {
+        flag: "US",
+        label: "USA Exit",
+        dns: "13.185.20.13",
+      },
+    ],
+  });
+  const html = await (await req(path + "?view=page&lang=en")).text();
+  expect(html).toContain("dns-server-card");
+  expect(html).toContain("dns-servers-grid is-multi");
+  expect(html).toContain("🇩🇪");
+  expect(html).toContain("🇺🇸");
+  expect(html).toContain("Germany Tunnel");
+  expect(html).toContain("USA Exit");
+  expect(html).toContain("dns.dgkkala1.ir");
+  expect(html).toContain("https://dns.dgkkala1.ir/dns-query");
+  expect(html).toContain("13.185.20.13");
+  expect(html).toContain("Android Private DNS");
+
+  const rawBody = await (await req(path.replace("/s/", "/sub/smart/"))).text();
+  expect(rawBody).toContain("# 🇩🇪 Germany Tunnel");
+  expect(rawBody).toContain(`DNS = ${ingress}`);
+  expect(rawBody).toContain("DoT = dns.dgkkala1.ir");
+  expect(rawBody).toContain("# 🇺🇸 USA Exit");
+  expect(rawBody).toContain("DNS = 13.185.20.13");
+
+  const csrf = html.match(/name="csrf" content="([^"]+)"/)![1];
+  const reg = await req(path + "/dns-ip", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrf,
+      Origin: e.PORTAL_EDGE_ORIGIN,
+      "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET,
+      "X-Telsel-Client-IP": "9.9.9.8",
+    },
+    body: JSON.stringify({ link_id: 1, hours: 24 }),
+  });
+  expect(reg.status).toBe(200);
+  const feedRes = await req("/api/edge/dns-leases?ingress=" + ingress, {
+    headers: { "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET },
+  });
+  expect(feedRes.status).toBe(200);
+  const feed = (await feedRes.json()) as { leases: { ip: string }[] };
+  expect(feed.leases.map((x) => x.ip)).toEqual(["9.9.9.8"]);
+});

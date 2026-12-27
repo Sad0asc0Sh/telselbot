@@ -2150,7 +2150,6 @@ output {
   /* Hide mobile-only chrome on desktop */
   .bottom-nav,
   .actions-grid,
-  .dns-card-endpoints,
   .stat-divider,
   .dup-used-tile {
     display: none !important;
@@ -2549,5 +2548,219 @@ output {
   .wave-icon,
   .status-dot-ring {
     animation: none !important;
+  }
+}
+
+/* ===== Multi-DNS Flagged Server Cards (Mobile + Desktop) ===== */
+.dns-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(var(--accent-rgb), 0.14);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  color: var(--accent);
+}
+.dns-card-endpoints {
+  margin-top: 2px;
+}
+.dns-servers-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.dns-server-card {
+  background: var(--glass-tile);
+  border: 1px solid var(--border);
+  border-top-color: var(--border-top);
+  border-radius: 18px;
+  padding: 13px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  box-shadow: var(--glass-specular-sm);
+}
+.dns-server-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dns-server-id {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.dns-flag-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-size: 21px;
+  line-height: 1;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.dns-server-meta {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.dns-server-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dns-server-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.dns-server-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.dns-mini-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.dns-mini-pill.is-primary {
+  background: rgba(var(--accent-2-rgb), 0.16);
+  border: 1px solid rgba(var(--accent-2-rgb), 0.34);
+  color: #60a5fa;
+}
+.dns-mini-pill.is-kariz {
+  background: rgba(var(--ok-rgb), 0.14);
+  border: 1px solid rgba(var(--ok-rgb), 0.32);
+  color: var(--ok);
+}
+html[data-theme="light"] .dns-mini-pill.is-primary {
+  color: #1d4ed8;
+}
+.dns-endpoint-list {
+  display: grid;
+  gap: 8px;
+}
+.dns-ep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+.dns-ep-info {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 3px;
+}
+.dns-ep-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ep-proto {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: #38bdf8;
+}
+.ep-proto.is-dns {
+  background: rgba(var(--accent-rgb), 0.16);
+  color: #38bdf8;
+}
+.ep-proto.is-dot {
+  background: rgba(var(--accent-3-rgb), 0.18);
+  color: #c4b5fd;
+}
+.ep-proto.is-doh {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+.ep-proto.is-doq {
+  background: rgba(var(--warn-rgb), 0.16);
+  color: #fbbf24;
+}
+html[data-theme="light"] .ep-proto.is-dns {
+  color: #0369a1;
+}
+html[data-theme="light"] .ep-proto.is-dot {
+  color: #6d28d9;
+}
+html[data-theme="light"] .ep-proto.is-doh {
+  color: #047857;
+}
+html[data-theme="light"] .ep-proto.is-doq {
+  color: #b45309;
+}
+.ep-proto-hint {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.dns-ep-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.dns-ep-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.dns-ep-actions .ip-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.dns-ep-actions .ip-copy-btn.icon-only {
+  width: 34px;
+  padding: 0;
+  justify-content: center;
+}
+@media (min-width: 768px) {
+  .dns-servers-grid.is-multi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
+@media (max-width: 440px) {
+  .dns-ep-row {
+    flex-wrap: wrap;
+  }
+  .dns-ep-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }

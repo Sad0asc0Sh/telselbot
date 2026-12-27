@@ -91,7 +91,7 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   constructor(
     url: string,
     token: string,
-    readonly publicEndpoints: PublicDns & { kariz?: true } = {},
+    readonly publicEndpoints: PublicDnsConfig = {},
   ) {
     super(url, token, "/api/v1");
   }
@@ -117,24 +117,34 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   // Do not reject valid aliases or cache private panel settings in the portal.
   async checkIngress() {
     const [settings, groups] = await Promise.all([this.readSettings(), this.listGroups()]);
-    const dot = formatDot(this.publicEndpoints.dot || "");
-    const warnings: string[] = [];
-    if (dot) {
-      const [host, port] = dot.split(":");
+    const allDots = [
+      this.publicEndpoints.dot || "",
+      ...(this.publicEndpoints.items || []).map((item) => item.dot || ""),
+    ]
+      .map((v) => formatDot(v))
+      .filter(Boolean);
+    const uniqueDots = [...new Set(allDots)];
+    const dot = uniqueDots[0] || "";
+    const warnings = new Set<string>();
+    if (uniqueDots.length) {
       const cert = settings.cert;
-      if (!settings.dns.listeners.some(l => l.enabled && l.proto === "dot"))
-        warnings.push("dnsDotListenerOff");
-      if (port) warnings.push("dnsDotCustomPort");
-      if (cert?.valid !== true || !cert.domain) warnings.push("dnsDotCertInvalid");
+      if (!settings.dns.listeners.some((l) => l.enabled && l.proto === "dot"))
+        warnings.add("dnsDotListenerOff");
+      if (uniqueDots.some((d) => d.includes(":"))) warnings.add("dnsDotCustomPort");
+      if (cert?.valid !== true || !cert.domain) warnings.add("dnsDotCertInvalid");
       else {
         const name = cert.domain.toLowerCase();
-        if (name !== host && name !== "*" + host.slice(host.indexOf(".")))
-          warnings.push("dnsDotCertName");
+        for (const d of uniqueDots) {
+          const [host] = d.split(":");
+          if (name !== host && name !== "*" + host.slice(host.indexOf(".")))
+            warnings.add("dnsDotCertName");
+        }
       }
     }
     return {
-      dot, warnings,
-      groups: groups.filter(g => g.enabled).map(({id, name}) => ({id, name})),
+      dot,
+      warnings: [...warnings],
+      groups: groups.filter((g) => g.enabled).map(({ id, name }) => ({ id, name })),
     };
   }
   listGroups() {
@@ -254,6 +264,53 @@ const dnsProtocols = {
   doq: "quic:",
 } as const;
 export type PublicDns = Partial<Record<keyof typeof dnsProtocols, string>>;
+export interface DnsFlagOption {
+  code: string;
+  emoji: string;
+  fa: string;
+  en: string;
+}
+export const DNS_FLAGS: readonly DnsFlagOption[] = [
+  { code: "DE", emoji: "🇩🇪", fa: "آلمان", en: "Germany" },
+  { code: "US", emoji: "🇺🇸", fa: "آمریکا", en: "United States" },
+  { code: "IR", emoji: "🇮🇷", fa: "ایران", en: "Iran" },
+  { code: "NL", emoji: "🇳🇱", fa: "هلند", en: "Netherlands" },
+  { code: "GB", emoji: "🇬🇧", fa: "انگلستان", en: "United Kingdom" },
+  { code: "TR", emoji: "🇹🇷", fa: "ترکیه", en: "Turkey" },
+  { code: "FR", emoji: "🇫🇷", fa: "فرانسه", en: "France" },
+  { code: "CA", emoji: "🇨🇦", fa: "کانادا", en: "Canada" },
+  { code: "SG", emoji: "🇸🇬", fa: "سنگاپور", en: "Singapore" },
+  { code: "JP", emoji: "🇯🇵", fa: "ژاپن", en: "Japan" },
+  { code: "AE", emoji: "🇦🇪", fa: "امارات", en: "UAE" },
+  { code: "FI", emoji: "🇫🇮", fa: "فنلاند", en: "Finland" },
+  { code: "SE", emoji: "🇸🇪", fa: "سوئد", en: "Sweden" },
+  { code: "CH", emoji: "🇨🇭", fa: "سوئیس", en: "Switzerland" },
+  { code: "EU", emoji: "🇪🇺", fa: "اروپا", en: "Europe" },
+  { code: "GLOBAL", emoji: "🌐", fa: "عمومی", en: "Global" },
+];
+export function dnsFlagInfo(code?: string): DnsFlagOption | null {
+  const value = String(code || "").trim();
+  if (!value) return null;
+  const upper = value.toUpperCase();
+  return DNS_FLAGS.find((f) => f.code === upper || f.emoji === value) || null;
+}
+export interface DnsEndpointItem extends PublicDns {
+  flag?: string;
+  label?: string;
+}
+export interface PublicDnsConfig extends PublicDns {
+  kariz?: true;
+  flag?: string;
+  label?: string;
+  items?: DnsEndpointItem[];
+}
+export interface DnsEndpointView {
+  flag: string;
+  emoji: string;
+  label: string;
+  addresses: Record<string, string>;
+}
+const MAX_DNS_ITEMS = 12;
 function publicDomain(host: string) {
   return (
     host.length <= 253 &&
@@ -322,17 +379,13 @@ export function tunnelIPv4(value: string): boolean {
   return octets.every((x) => String(+x) === x && +x <= 255) &&
     !value.startsWith("192.0.0.") && !value.startsWith("192.88.99.");
 }
-export function publicDns(input: unknown): PublicDns & { kariz?: true } {
-  check(
-    input && typeof input === "object" && !Array.isArray(input),
-    "badDnsEndpoint",
-  );
+function validateDnsProtocols(entry: Record<string, unknown>): PublicDns {
   const result: PublicDns = {};
   for (const [key, protocol] of Object.entries(dnsProtocols) as [
     keyof PublicDns,
     string,
   ][]) {
-    const raw = (input as Record<string, unknown>)[key];
+    const raw = entry[key];
     if (raw === undefined || raw === "") continue;
     check(typeof raw === "string" && raw.length <= 1000, "badDnsEndpoint");
     const value = raw.trim();
@@ -387,9 +440,65 @@ export function publicDns(input: unknown): PublicDns & { kariz?: true } {
           ? url.href
           : protocol + "//" + url.host;
   }
-  if ((input as Record<string, unknown>).kariz === true) {
-    check(result.dns && tunnelIPv4(result.dns) && !result.dot && !result.doh && !result.doq,
-      "badTunnelDnsEndpoint");
+  return result;
+}
+function validateDnsMeta(entry: Record<string, unknown>) {
+  const out: { flag?: string; label?: string } = {};
+  if (entry.flag !== undefined && entry.flag !== "") {
+    check(typeof entry.flag === "string", "badDnsEndpoint");
+    const info = dnsFlagInfo(entry.flag);
+    check(info, "badDnsEndpoint");
+    out.flag = info.code;
+  }
+  if (entry.label !== undefined && entry.label !== "") {
+    check(typeof entry.label === "string", "badDnsEndpoint");
+    const lbl = entry.label.trim();
+    check(lbl.length <= 60, "badDnsEndpoint");
+    if (lbl) out.label = lbl;
+  }
+  return out;
+}
+export function publicDns(input: unknown): PublicDnsConfig {
+  check(
+    input && typeof input === "object" && !Array.isArray(input),
+    "badDnsEndpoint",
+  );
+  const raw = input as Record<string, unknown>;
+  const hasItems = raw.items !== undefined;
+  let result: PublicDnsConfig;
+  if (hasItems) {
+    check(Array.isArray(raw.items) && raw.items.length <= MAX_DNS_ITEMS, "badDnsEndpoint");
+    const parsedItems: DnsEndpointItem[] = [];
+    for (const item of raw.items) {
+      check(item && typeof item === "object" && !Array.isArray(item), "badDnsEndpoint");
+      const entry = item as Record<string, unknown>;
+      const protos = validateDnsProtocols(entry);
+      const meta = validateDnsMeta(entry);
+      if (!Object.keys(protos).length) continue;
+      parsedItems.push({ ...meta, ...protos });
+    }
+    const mirrored: PublicDns = {};
+    for (const k of Object.keys(dnsProtocols) as (keyof PublicDns)[]) {
+      const first = parsedItems.find((it) => it[k]);
+      if (first?.[k]) mirrored[k] = first[k];
+    }
+    if (parsedItems.length === 1 && !parsedItems[0].flag && !parsedItems[0].label) {
+      result = { ...mirrored };
+    } else if (parsedItems.length > 0) {
+      result = { ...mirrored, items: parsedItems };
+    } else {
+      result = {};
+    }
+  } else {
+    const protos = validateDnsProtocols(raw);
+    const meta = validateDnsMeta(raw);
+    result = { ...meta, ...protos };
+  }
+  if (raw.kariz === true) {
+    check(
+      Boolean(result.dns) && tunnelIPv4(result.dns!),
+      "badTunnelDnsEndpoint",
+    );
     return { ...result, kariz: true };
   }
   return result;
@@ -405,5 +514,29 @@ export function endpoints(s: DnsSettings, ingress: PublicDns) {
   if (dot && enabled.has("dot")) out.DoT = dot;
   if (ingress.doh && enabled.has("doh")) out.DoH = ingress.doh;
   if (ingress.doq && enabled.has("doq")) out.DoQ = ingress.doq;
+  return out;
+}
+export function endpointEntries(
+  s: DnsSettings,
+  ingress: PublicDnsConfig,
+  langCode = "fa",
+): DnsEndpointView[] {
+  const source: DnsEndpointItem[] =
+    Array.isArray(ingress.items) && ingress.items.length > 0
+      ? ingress.items
+      : [ingress];
+  const isFa = langCode === "fa";
+  const out: DnsEndpointView[] = [];
+  for (const item of source) {
+    const addresses = endpoints(s, item);
+    if (!Object.keys(addresses).length) continue;
+    const info = dnsFlagInfo(item.flag);
+    out.push({
+      flag: info?.code || "",
+      emoji: info?.emoji || "🌐",
+      label: item.label?.trim() || (info ? (isFa ? info.fa : info.en) : ""),
+      addresses,
+    });
+  }
   return out;
 }

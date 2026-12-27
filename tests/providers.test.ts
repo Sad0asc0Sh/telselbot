@@ -2,7 +2,12 @@ import { it, expect, afterEach, vi } from "vitest";
 import { panels, dnsClient, dnsIngress, vpnClient, seed } from "./panels";
 import { env } from "./env";
 import { ThreeXUI, GiB } from "../src/providers/threexui";
-import { Dn3UI, endpoints, publicDns } from "../src/providers/dn3ui";
+import {
+  Dn3UI,
+  endpointEntries,
+  endpoints,
+  publicDns,
+} from "../src/providers/dn3ui";
 import { DAY, run, required } from "../src/core";
 import { activate } from "../src/services/dns";
 afterEach(() => {
@@ -374,4 +379,108 @@ it("accepts only public ingress addresses and never reads listener addresses for
   });
   panels();
   expect(endpoints(await d.getSettings(), {})).toEqual({});
+});
+
+it("supports dynamic multi-DNS entries with flags, labels, and Kariz mode alongside DoT/DoH", async () => {
+  const multi = publicDns({
+    kariz: true,
+    items: [
+      {
+        flag: "de",
+        label: "Germany Tunnel",
+        dns: "87.107.128.233",
+        dot: "tls://dns.dgkkala1.ir:853",
+        doh: "https://dns.dgkkala1.ir/dns-query",
+      },
+      {
+        flag: "🇺🇸",
+        label: "USA Exit",
+        dns: "13.185.20.13",
+      },
+      { flag: "", label: "", dns: "", dot: "", doh: "", doq: "" },
+    ],
+  });
+  expect(multi).toEqual({
+    dns: "87.107.128.233",
+    dot: "dns.dgkkala1.ir",
+    doh: "https://dns.dgkkala1.ir/dns-query",
+    kariz: true,
+    items: [
+      {
+        flag: "DE",
+        label: "Germany Tunnel",
+        dns: "87.107.128.233",
+        dot: "dns.dgkkala1.ir",
+        doh: "https://dns.dgkkala1.ir/dns-query",
+      },
+      {
+        flag: "US",
+        label: "USA Exit",
+        dns: "13.185.20.13",
+      },
+    ],
+  });
+
+  // Single unflagged/unlabeled row stays compact for backward compatibility.
+  expect(
+    publicDns({
+      items: [{ dns: "9.9.9.9:5353", dot: "dns.example.net" }],
+    }),
+  ).toEqual({ dns: "9.9.9.9:5353", dot: "dns.example.net" });
+
+  // Kariz mode still requires a bare public IPv4 in primary DNS.
+  expect(() => publicDns({ kariz: true, dot: "dns.dgkkala1.ir" })).toThrow(
+    "badTunnelDnsEndpoint",
+  );
+  expect(() =>
+    publicDns({ kariz: true, dns: "87.107.128.233:53" }),
+  ).toThrow("badTunnelDnsEndpoint");
+
+  // Invalid flag or too many rows rejected.
+  expect(() =>
+    publicDns({ items: [{ flag: "XX", dns: "9.9.9.9" }] }),
+  ).toThrow("badDnsEndpoint");
+  expect(() =>
+    publicDns({
+      items: Array.from({ length: 13 }, (_, i) => ({
+        dns: `1.1.1.${i + 1}`,
+      })),
+    }),
+  ).toThrow("badDnsEndpoint");
+
+  const s = {
+    server_ip: "127.0.0.1",
+    general: { domain: "panel.example", port: 8443, whitelist: true },
+    dns: {
+      listeners: [
+        { proto: "udp" as const, ip: "127.0.0.1", port: 53, enabled: true },
+        { proto: "dot" as const, ip: "127.0.0.1", port: 853, enabled: true },
+        { proto: "doh" as const, ip: "127.0.0.1", port: 443, enabled: false },
+      ],
+    },
+  };
+  expect(endpointEntries(s, multi, "en")).toEqual([
+    {
+      flag: "DE",
+      emoji: "🇩🇪",
+      label: "Germany Tunnel",
+      addresses: { DNS: "87.107.128.233", DoT: "dns.dgkkala1.ir" },
+    },
+    {
+      flag: "US",
+      emoji: "🇺🇸",
+      label: "USA Exit",
+      addresses: { DNS: "13.185.20.13" },
+    },
+  ]);
+  expect(
+    endpointEntries(s, { flag: "NL", dns: "9.9.9.9" }, "fa"),
+  ).toEqual([
+    {
+      flag: "NL",
+      emoji: "🇳🇱",
+      label: "هلند",
+      addresses: { DNS: "9.9.9.9" },
+    },
+  ]);
 });

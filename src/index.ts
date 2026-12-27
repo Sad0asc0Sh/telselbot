@@ -36,7 +36,7 @@ import { shortPortal } from "./services/portal-access";
 import { dnsIp, portal, portalAccess, portalPreview, sharedUsage, usage } from "./portal";
 import { links, service } from "./payments/fulfill";
 import { dnsMeta, provider } from "./providers";
-import { endpoints, GB } from "./providers/dn3ui";
+import { endpointEntries, endpoints, GB } from "./providers/dn3ui";
 import { GiB } from "./providers/threexui";
 import { metered } from "./services/quota";
 import { adminRead, adminWrite } from "./services/admin";
@@ -396,11 +396,15 @@ app.get("/api/miniapp/services/:id", async (c) => {
     ls.map(async (l) => {
       const stats = await usage(e, l).catch(() => undefined);
       let addresses: Record<string, string> = {};
+      let dns_entries: ReturnType<typeof endpointEntries> = [];
       if (l.kind === "dn3-ui") {
         const p = await provider(e, l.panel_id).catch(() => null);
         if (p?.kind === "dn3-ui") {
           const meta = await dnsMeta(e, l.panel_id, p).catch(() => null);
-          if (meta) addresses = endpoints(meta.settings, p.publicEndpoints);
+          if (meta) {
+            addresses = endpoints(meta.settings, p.publicEndpoints);
+            dns_entries = endpointEntries(meta.settings, p.publicEndpoints, u.lang);
+          }
         }
       }
       const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
@@ -424,6 +428,7 @@ app.get("/api/miniapp/services/:id", async (c) => {
         ip_expires_at: l.ip_expires_at,
         duration_days: l.duration_days,
         addresses,
+        dns_entries,
       };
     }),
   );

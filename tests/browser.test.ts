@@ -284,16 +284,37 @@ it.skipIf(!existsSync(browserPath))(
         .click();
       await p.fill('dialog [name="dns_public_dns"]', "9.9.9.10:5353");
       await p.fill('dialog [name="dns_public_dot"]', "dns.dgkkala1.ir");
+      await p.locator("dialog #addDnsRowBtn").click();
+      const row0 = p.locator('dialog .dns-entry-card[data-dns-row="0"]');
+      const row1 = p.locator('dialog .dns-entry-card[data-dns-row="1"]');
+      await row0.locator('[data-dns-field="flag"]').selectOption("DE");
+      await row0.locator('[data-dns-field="label"]').fill("Germany");
+      expect(await row0.locator(".dns-flag-preview").innerText()).toBe("🇩🇪");
+      await row1.locator('[data-dns-field="flag"]').selectOption("US");
+      await row1.locator('[data-dns-field="label"]').fill("USA");
+      await row1.locator('[data-dns-field="dns"]').fill("13.185.20.13");
+      expect(await row1.locator(".dns-flag-preview").innerText()).toBe("🇺🇸");
       await p.locator("dialog button[type=submit]").click();
       await p.locator("dialog").waitFor({ state: "hidden" });
       const panel = await required<{ dns_endpoints: string }>(
         e,
         "SELECT dns_endpoints FROM panels WHERE id=1",
       );
-      expect(JSON.parse(panel.dns_endpoints)).toMatchObject({
+      const savedDns = JSON.parse(panel.dns_endpoints);
+      expect(savedDns).toMatchObject({
         dns: "9.9.9.10:5353",
         dot: "dns.dgkkala1.ir",
       });
+      expect(savedDns.items).toEqual([
+        {
+          flag: "DE",
+          label: "Germany",
+          dns: "9.9.9.10:5353",
+          dot: "dns.dgkkala1.ir",
+          doh: "https://dns-ingress.example.net/dns-query",
+        },
+        { flag: "US", label: "USA", dns: "13.185.20.13" },
+      ]);
       await p.getByText("dn3-ui · dn3-ui").locator("../..").getByText("Test connection", { exact: true }).click();
       await p.locator("dialog").getByText("The panel has no enabled DoT listener.").waitFor();
       await p.locator("dialog").getByText("Close", { exact: true }).click();
@@ -413,8 +434,22 @@ it.skipIf(!existsSync(browserPath))(
       await p.goto(path!);
       expect(await p.locator(".dns-chips").count()).toBe(0);
       expect(await p.locator("form[data-link]").count()).toBeGreaterThan(0);
+      expect(await p.locator(".dns-card-endpoints .dns-server-card").count()).toBe(2);
+      expect(await p.locator("#screen-dns .dns-server-card").count()).toBe(2);
       expect(await p.locator(".dns-card-endpoints").textContent()).toContain("9.9.9.10:5353");
+      expect(await p.locator(".dns-card-endpoints").textContent()).toContain("13.185.20.13");
+      expect(await p.locator(".dns-card-endpoints").textContent()).toContain("🇩🇪");
+      expect(await p.locator(".dns-card-endpoints").textContent()).toContain("🇺🇸");
       expect(await p.locator(".dns-card-endpoints").textContent()).toContain("dns-ingress.example.net");
+      expect(await p.locator(".dns-card-endpoints").isVisible()).toBe(true);
+      expect(
+        await p.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
+      await p.setViewportSize({ width: 382, height: 760 });
+      expect(await p.locator(".dns-card-endpoints").isVisible()).toBe(true);
+      expect(
+        await p.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth),
+      ).toBe(true);
 
       await Promise.allSettled(tasks);
       expect(errors).toEqual([]);

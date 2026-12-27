@@ -28,7 +28,14 @@ import { on, settings, type Settings } from "./config/settings-schema";
 import { locale } from "./i18n";
 import { links } from "./payments/fulfill";
 import { provider, dnsMeta } from "./providers";
-import { endpoints, GB, ipAddress, type DnsClient } from "./providers/dn3ui";
+import {
+  endpointEntries,
+  endpoints,
+  GB,
+  ipAddress,
+  type DnsClient,
+  type DnsEndpointView,
+} from "./providers/dn3ui";
 import { GiB, type ThreeXUI } from "./providers/threexui";
 import { activate, dnsLimitReached, ipHours } from "./services/dns";
 import { metered } from "./services/quota";
@@ -457,7 +464,10 @@ export async function fetchSubscriptionConfigs(e: Env, sid: string) {
         const p = await provider(e, l.panel_id);
         check(p.kind === "dn3-ui");
         const meta = await dnsMeta(e, l.panel_id, p);
-        return endpoints(meta.settings, p.publicEndpoints);
+        return {
+          addresses: endpoints(meta.settings, p.publicEndpoints),
+          entries: endpointEntries(meta.settings, p.publicEndpoints),
+        };
       }),
     ),
   ]);
@@ -467,9 +477,14 @@ export async function fetchSubscriptionConfigs(e: Env, sid: string) {
     ),
   ];
   const dnsEndpoints = dnsParts.flatMap((r) =>
-    r.status === "fulfilled" && Object.keys(r.value).length ? [r.value] : [],
+    r.status === "fulfilled" && Object.keys(r.value.addresses).length
+      ? [r.value.addresses]
+      : [],
   );
-  return { uris, dnsEndpoints };
+  const dnsEntries = dnsParts.flatMap((r) =>
+    r.status === "fulfilled" ? r.value.entries : [],
+  );
+  return { uris, dnsEndpoints, dnsEntries };
 }
 
 const subByToken = (e: Env, token: string) =>
@@ -664,6 +679,7 @@ function renderPortalPage(opts: {
     l: Link;
     ips: string[];
     addresses: Record<string, string>;
+    entries?: DnsEndpointView[];
     groups: string[];
     kariz?: boolean;
   }[];
@@ -820,9 +836,61 @@ function renderPortalPage(opts: {
       .join("");
   };
 
+  const showQr = on(s, "dsub_show_qr");
+  const renderDnsEntries = (
+    entries: DnsEndpointView[],
+    kariz?: boolean,
+  ) => {
+    if (!entries.length) return "";
+    const multi = entries.length > 1;
+    return `<div class="dns-servers-grid${multi ? " is-multi" : ""}">${entries
+      .map((entry, idx) => {
+        const count = Object.keys(entry.addresses).length;
+        const rowsHtml = Object.entries(entry.addresses)
+          .map(([k, v]) => {
+            const protoCls = "is-" + k.toLowerCase();
+            const hint =
+              k === "DoT"
+                ? `<span class="ep-proto-hint">${esc(t.dnsPrivateTag)}</span>`
+                : "";
+            return `<div class="dns-ep-row">
+              <div class="dns-ep-info">
+                <div class="dns-ep-top">
+                  <span class="ep-proto ${esc(protoCls)} en-font">${esc(k)}</span>
+                  ${hint}
+                </div>
+                <div class="dns-ep-val en-font ltr">${esc(v)}</div>
+              </div>
+              <div class="dns-ep-actions">
+                ${showQr ? `<button type="button" class="ip-copy-btn icon-only" data-qr-val="${esc(v)}" aria-label="QR">${I.qr}</button>` : ""}
+                <button type="button" class="ip-copy-btn" data-copy-val="${esc(v)}">${I.copy}<span>${esc(t.copy)}</span></button>
+              </div>
+            </div>`;
+          })
+          .join("");
+        return `<div class="dns-server-card">
+          <div class="dns-server-head">
+            <div class="dns-server-id">
+              <span class="dns-flag-badge" aria-hidden="true">${esc(entry.emoji || "🌐")}</span>
+              <div class="dns-server-meta">
+                <div class="dns-server-title">${esc(entry.label || t.dns)}</div>
+                <div class="dns-server-sub">${count.toLocaleString(lang.code)} ${esc(t.dnsEndpointsShort)}</div>
+              </div>
+            </div>
+            <div class="dns-server-pills">
+              ${idx === 0 && multi ? `<span class="dns-mini-pill is-primary">${esc(t.dnsPrimaryTag)}</span>` : ""}
+              ${kariz && idx === 0 ? `<span class="dns-mini-pill is-kariz">${esc(t.karizDns)}</span>` : ""}
+            </div>
+          </div>
+          <div class="dns-endpoint-list">${rowsHtml}</div>
+        </div>`;
+      })
+      .join("")}</div>`;
+  };
+
   // Native Smart DNS Live IP Cards (shown right on Dashboard for instant visibility!)
   const dnsCardsHtml = dnsRecords
-    .map(({ stats, l, ips, addresses, groups, kariz }) => {
+    .map(({ stats, l, ips, addresses, entries, groups, kariz }) => {
       const synced = ips.length === 1 && ips[0] === l.client_ip && (!kariz || l.ip_edge_verified);
       const status = shared?.status === "quotaExhausted" ? "blocked"
         : !synced && ["active", "throttled"].includes(stats.status) ? "pending_ip"
@@ -852,23 +920,21 @@ function renderPortalPage(opts: {
         : hasAnyIp
           ? t.ipBtnSwitch
           : t.ipBtnActivate;
-      const endpointRows = Object.entries(addresses)
-        .map(
-          ([k, v]) => `<div class="ip-row-item">
-            <div class="ip-details-left">
-              <div class="ip-meta-block">
-                <span class="ip-protocol-badge-box en-font">${buildProtocolBadge([k])}</span>
-                <div class="ip-address-text en-font ltr">${esc(v)}</div>
-              </div>
-            </div>
-            <button type="button" class="ip-copy-btn" data-copy-val="${esc(v)}">${I.copy} ${esc(t.copy)}</button>
-          </div>`,
-        )
-        .join("");
+      const cardEntries: DnsEndpointView[] =
+        entries && entries.length
+          ? entries
+          : Object.keys(addresses).length
+            ? [{ flag: "", emoji: "🌐", label: "", addresses }]
+            : [];
+      const endpointsMarkup = renderDnsEntries(cardEntries, kariz);
+      const serverCountBadge =
+        cardEntries.length > 1
+          ? `<span class="dns-count-pill en-font">${cardEntries.length} ${esc(t.dnsServersCount)}</span>`
+          : "";
 
       return `<section class="dns-hero-card${!matched && canActivate ? " needs-ip" : ""}">
         <div class="dns-head">
-          <div class="dns-title">${I.dns}<span>${esc(t.dns)}</span></div>
+          <div class="dns-title">${I.dns}<span>${esc(t.dns)}</span>${serverCountBadge}</div>
           <span class="dns-state-pill ${status === "active" && matched ? "" : status === "expired" || status === "blocked" ? "alert" : "warn"}">${esc(t[status] || status)}</span>
         </div>
 
@@ -917,8 +983,8 @@ function renderPortalPage(opts: {
         ${on(s, "dsub_show_dns_groups") && groups.length ? `<div class="dns-chips">${groups.map((g) => `<span class="dns-chip">${esc(g)}</span>`).join("")}</div>` : ""}
 
         ${
-          endpointRows
-            ? `<div class="action-dropdown-menu dns-card-endpoints">${endpointRows}</div>`
+          endpointsMarkup
+            ? `<div class="dns-card-endpoints">${endpointsMarkup}</div>`
             : stats.status === "offline" ? "" : `<p class="ip-hint-box">${esc(t.noDnsEndpoint)}</p>`
         }
       </section>`;
@@ -963,9 +1029,9 @@ function renderPortalPage(opts: {
   const deepLink = (a: ClientApp) =>
     a.scheme ? a.scheme + (a.encode ? encodeURIComponent(url) : url) : "";
   const primaryDnsValue = (() => {
-    const addrs = dnsRecords[0]?.addresses;
-    if (!addrs) return "";
-    return addrs.DNS || Object.values(addrs)[0] || "";
+    const first = dnsRecords[0]?.entries?.[0]?.addresses || dnsRecords[0]?.addresses;
+    if (!first) return "";
+    return first.DNS || Object.values(first)[0] || "";
   })();
 
   const countLabel = (n: number) =>
@@ -1035,7 +1101,6 @@ function renderPortalPage(opts: {
 
   const defaultDeskTab = hasVpn ? "links" : hasDns ? "dns" : "apps";
   const showConfigs = on(s, "dsub_show_configs") && uniqueUris.length > 0;
-  const showQr = on(s, "dsub_show_qr");
   const customLogo = s.dsub_logo_url || "";
   const avatarSrc = customLogo || PORTAL_MARK_DATA_URL;
   const subQrSvg = showQr ? makeCompactQrSvg(url) : "";
@@ -1282,18 +1347,17 @@ ${
          </div>
          <div class="section-title">${esc(t.dnsEndpointsTitle)}</div>
          ${dnsRecords
-           .map(
-             (r) => `<div class="action-dropdown-menu" style="margin-bottom:12px">${
-               Object.entries(r.addresses)
-                 .map(
-                   ([k, v]) => `<div class="ip-row-item">
-                     <div class="ip-details-left"><div class="ip-meta-block"><span class="ip-protocol-badge-box en-font">${buildProtocolBadge([k])}</span><div class="ip-address-text en-font ltr">${esc(v)}</div></div></div>
-                     <button type="button" class="ip-copy-btn" data-copy-val="${esc(v)}">${I.copy} ${esc(t.copy)}</button>
-                   </div>`,
-                 )
-                 .join("") || `<p class="ip-hint-box">${esc(r.stats.status === "offline" ? t.dnsOffline : t.noDnsEndpoint)}</p>`
-             }</div>`,
-           )
+           .map((r) => {
+             const recEntries: DnsEndpointView[] =
+               r.entries && r.entries.length
+                 ? r.entries
+                 : Object.keys(r.addresses).length
+                   ? [{ flag: "", emoji: "🌐", label: "", addresses: r.addresses }]
+                   : [];
+             return recEntries.length
+               ? `<div style="margin-bottom:12px">${renderDnsEntries(recEntries, r.kariz)}</div>`
+               : `<p class="ip-hint-box">${esc(r.stats.status === "offline" ? t.dnsOffline : t.noDnsEndpoint)}</p>`;
+           })
            .join("")}
        </section>`
     : ""
@@ -1424,6 +1488,7 @@ export async function portal(c: C) {
           stats,
           ips: client?.ips ?? [],
           addresses: endpoints(meta.settings, p.publicEndpoints),
+          entries: endpointEntries(meta.settings, p.publicEndpoints, lang.code),
           groups: on(s, "dsub_show_dns_groups")
             ? meta.groups
                 .filter(
@@ -1447,7 +1512,7 @@ export async function portal(c: C) {
     const l = dns[index];
     return [{
       l, stats: { ...dnsUsage(l), status: "offline" }, ips: [],
-      addresses: {}, groups: [], kariz: undefined,
+      addresses: {}, entries: [], groups: [], kariz: undefined,
     }];
   });
   const measured = new Map(
@@ -1464,9 +1529,20 @@ export async function portal(c: C) {
     check(!vpn.length || parts.length, "upstream", 502);
     check(parts.length || records.length || !dnsResults.length, "upstream", 502);
     check(parts.length || records.length, "expired", 410);
-    const addresses = records.flatMap((r) =>
-      Object.entries(r.addresses).map(([k, v]) => k + " = " + v),
-    );
+    const addresses = records.flatMap((r) => {
+      const recEntries =
+        r.entries && r.entries.length
+          ? r.entries
+          : Object.keys(r.addresses).length
+            ? [{ flag: "", emoji: "", label: "", addresses: r.addresses }]
+            : [];
+      return recEntries.flatMap((entry) => {
+        const lines = Object.entries(entry.addresses).map(([k, v]) => k + " = " + v);
+        return recEntries.length > 1 && (entry.label || entry.emoji)
+          ? [`# ${entry.emoji ? entry.emoji + " " : ""}${entry.label || t.dns}`.trim(), ...lines]
+          : lines;
+      });
+    });
     if (!parts.length && !addresses.length) return c.text(t.noDnsEndpoint, 503);
     return rawResponse(parts, addresses, s, portalUrl, support || portalUrl, shared);
   }

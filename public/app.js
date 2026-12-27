@@ -870,6 +870,7 @@ async function adminBody() {
                     ${status(x.enabled ? x.health || "waiting" : "disabled")}
                   </div>
                   <p class="mono ltr muted" style="font-size:12px;margin:8px 0">${esc(x.base_url)}</p>
+                  ${x.kind === "dn3-ui" ? renderPanelDnsChips(x.dns_endpoints) : ""}
                   <small class="muted">${label("lastChecked")}: ${x.checked_at ? fmtDate(x.checked_at, true) : "—"}</small>
                   <div class="actions" style="margin-top:12px">
                     ${btn("test", async () => {
@@ -1483,31 +1484,146 @@ async function openSubscriptionManager(sid) {
   }
 }
 
+const DNS_FLAGS = [
+  { code: "DE", emoji: "🇩🇪", fa: "آلمان", en: "Germany" },
+  { code: "US", emoji: "🇺🇸", fa: "آمریکا", en: "United States" },
+  { code: "IR", emoji: "🇮🇷", fa: "ایران", en: "Iran" },
+  { code: "NL", emoji: "🇳🇱", fa: "هلند", en: "Netherlands" },
+  { code: "GB", emoji: "🇬🇧", fa: "انگلستان", en: "United Kingdom" },
+  { code: "TR", emoji: "🇹🇷", fa: "ترکیه", en: "Turkey" },
+  { code: "FR", emoji: "🇫🇷", fa: "فرانسه", en: "France" },
+  { code: "CA", emoji: "🇨🇦", fa: "کانادا", en: "Canada" },
+  { code: "SG", emoji: "🇸🇬", fa: "سنگاپور", en: "Singapore" },
+  { code: "JP", emoji: "🇯🇵", fa: "ژاپن", en: "Japan" },
+  { code: "AE", emoji: "🇦🇪", fa: "امارات", en: "UAE" },
+  { code: "FI", emoji: "🇫🇮", fa: "فنلاند", en: "Finland" },
+  { code: "SE", emoji: "🇸🇪", fa: "سوئد", en: "Sweden" },
+  { code: "CH", emoji: "🇨🇭", fa: "سوئیس", en: "Switzerland" },
+  { code: "EU", emoji: "🇪🇺", fa: "اروپا", en: "Europe" },
+  { code: "GLOBAL", emoji: "🌐", fa: "عمومی", en: "Global" },
+];
+const MAX_DNS_ROWS = 12;
+const dnsFlagMeta = (flag) => {
+  const v = String(flag || "").trim();
+  if (!v) return null;
+  const up = v.toUpperCase();
+  return DNS_FLAGS.find((f) => f.code === up || f.emoji === v) || null;
+};
+const cleanDotVal = (v) =>
+  String(v || "")
+    .trim()
+    .replace(/^tls:\/\//i, "")
+    .replace(/\/$/, "")
+    .replace(/:853$/, "");
+function parsePanelDnsRows(raw) {
+  let obj = {};
+  try {
+    obj = JSON.parse(raw || "{}");
+  } catch {
+    obj = {};
+  }
+  const items =
+    Array.isArray(obj.items) && obj.items.length
+      ? obj.items
+      : [
+          {
+            flag: obj.flag || "",
+            label: obj.label || "",
+            dns: obj.dns || "",
+            dot: obj.dot || "",
+            doh: obj.doh || "",
+            doq: obj.doq || "",
+          },
+        ];
+  return {
+    kariz: obj.kariz === true,
+    rows: items.slice(0, MAX_DNS_ROWS).map((it) => ({
+      flag: it?.flag || "",
+      label: it?.label || "",
+      dns: it?.dns || "",
+      dot: cleanDotVal(it?.dot),
+      doh: it?.doh || "",
+      doq: it?.doq || "",
+    })),
+  };
+}
+function renderPanelDnsChips(raw) {
+  const { kariz, rows } = parsePanelDnsRows(raw);
+  const active = rows.filter((r) => r.dns || r.dot || r.doh || r.doq);
+  if (!active.length && !kariz) return "";
+  const chips = active.map((r) => {
+    const meta = dnsFlagMeta(r.flag);
+    const em = meta ? meta.emoji : "🌐";
+    const main = r.dns || cleanDotVal(r.dot) || r.doh || r.doq;
+    const protos = [r.dns && "DNS", r.dot && "DoT", r.doh && "DoH", r.doq && "DoQ"]
+      .filter(Boolean)
+      .join(" · ");
+    const txt = [
+      em,
+      r.label || (meta ? (code === "fa" ? meta.fa : meta.en) : ""),
+      main,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return `<span class="dns-panel-chip" title="${esc(protos)}"><bdi dir="ltr">${esc(txt)}</bdi></span>`;
+  });
+  if (kariz) chips.push(`<span class="dns-panel-chip is-kariz">${label("karizDns")}</span>`);
+  return `<div class="dns-panel-chips">${chips.join("")}</div>`;
+}
+function dnsRowMarkup(row, idx, total) {
+  const meta = dnsFlagMeta(row.flag);
+  const emoji = meta ? meta.emoji : "🌐";
+  const flagOptions =
+    `<option value="">${label("dnsFlagNone")}</option>` +
+    DNS_FLAGS.map(
+      (f) =>
+        `<option value="${f.code}"${row.flag === f.code ? " selected" : ""}>${f.emoji} ${esc(code === "fa" ? f.fa : f.en)}</option>`,
+    ).join("");
+  const nameAttr = (k) => (idx === 0 ? ` name="dns_public_${k}"` : "");
+  return `<div class="dns-entry-card" data-dns-row="${idx}">
+    <div class="dns-entry-top">
+      <div class="dns-entry-title-wrap">
+        <span class="dns-flag-preview" aria-hidden="true">${emoji}</span>
+        <span class="dns-row-badge">${label("dnsRowTitle")} #${idx + 1}${idx === 0 ? ` · <em class="dns-primary-em">${label("dnsPrimaryTag")}</em>` : ""}</span>
+      </div>
+      <div class="dns-row-actions">
+        <button type="button" class="soft btn-sm dns-row-btn" data-dns-act="up" title="${label("moveUp")}" aria-label="${label("moveUp")}"${idx === 0 ? " disabled" : ""}>↑</button>
+        <button type="button" class="soft btn-sm dns-row-btn" data-dns-act="down" title="${label("moveDown")}" aria-label="${label("moveDown")}"${idx === total - 1 ? " disabled" : ""}>↓</button>
+        <button type="button" class="danger btn-sm dns-row-btn" data-dns-act="remove" title="${label("removeRow")}" aria-label="${label("removeRow")}"${total <= 1 ? " disabled" : ""}>✕</button>
+      </div>
+    </div>
+    <div class="fields">
+      <label>${label("dnsFlag")}<select class="dns-flag-select" data-dns-field="flag">${flagOptions}</select></label>
+      <label>${label("dnsLabel")}<input type="text" maxlength="60" data-dns-field="label" value="${esc(row.label || "")}" placeholder="${label("dnsLabelPlaceholder")}"></label>
+    </div>
+    <div class="fields">
+      <label>DNS<input type="text" dir="ltr"${nameAttr("dns")} data-dns-field="dns" value="${esc(row.dns || "")}" placeholder="87.107.128.233"></label>
+      <label>DoT<input type="text" dir="ltr"${nameAttr("dot")} data-dns-field="dot" value="${esc(cleanDotVal(row.dot))}" placeholder="dns.example.com"></label>
+      <label>DoH<input type="url" dir="ltr"${nameAttr("doh")} data-dns-field="doh" value="${esc(row.doh || "")}" placeholder="https://dns.example.com/dns-query"></label>
+      <label>DoQ<input type="text" dir="ltr"${nameAttr("doq")} data-dns-field="doq" value="${esc(row.doq || "")}" placeholder="quic://dns.example.com:853"></label>
+    </div>
+  </div>`;
+}
+
 async function editor(k, x) {
   const enabled = input("enabled", "enabled", x.enabled ?? true, "checkbox");
   let html = input("name", "name", x.name, "text", true) + enabled;
   let panels = [];
   if (k === "panels") {
-    const ingress = JSON.parse(x.dns_endpoints || "{}");
-    const dotIngress = String(ingress.dot || "")
-      .trim()
-      .replace(/^tls:\/\//i, "")
-      .replace(/\/$/, "")
-      .replace(/:853$/, "");
+    const parsedDns = parsePanelDnsRows(x.dns_endpoints);
     html +=
       select("kind", "kind", ["3x-ui", "dn3-ui"], x.kind) +
       input("base_url", "baseUrl", x.base_url, "url", true, 'dir="ltr"') +
       input("sub_base_url", "subUrl", x.sub_base_url, "url", false, 'dir="ltr"') +
       '<fieldset id="dnsIngress"><legend>' +
       label("publicDns") +
-      "</legend><p class='field-hint'>" +
+      "</legend><div class='dns-builder-head'><p class='field-hint'>" +
       label("publicDnsHint") +
-      "</p><div class='fields'>" +
-      input("dns_public_dns", "DNS", ingress.dns, "text", false, 'dir="ltr"') +
-      input("dns_public_dot", "DoT", dotIngress, "text", false, 'dir="ltr"') +
-      input("dns_public_doh", "DoH", ingress.doh, "url", false, 'dir="ltr"') +
-      input("dns_public_doq", "DoQ", ingress.doq, "text", false, 'dir="ltr"') +
-      "</div>" + input("dns_kariz", "karizDns", ingress.kariz === true, "checkbox") +
+      `</p><button type="button" class="primary-soft btn-sm" id="addDnsRowBtn">＋ ${label("addDnsRow")}</button></div>` +
+      '<div id="dnsRows" class="dns-rows-list">' +
+      parsedDns.rows.map((r, i) => dnsRowMarkup(r, i, parsedDns.rows.length)).join("") +
+      "</div>" +
+      input("dns_kariz", "karizDns", parsedDns.kariz, "checkbox") +
       `<p class="field-hint">${label("karizDnsHint")}</p></fieldset>` +
       input("token", "token", "", "password", !x.id, 'autocomplete="new-password" dir="ltr"') +
       `<small class="field-hint">${label(x.id ? "secretHint" : "https")}</small>`;
@@ -1545,14 +1661,38 @@ async function editor(k, x) {
     x.id ? "edit" : "add",
     form(html, async (d, f) => {
       const data = { id: x.id, ...d, enabled: !!d.enabled };
-      if (k === "panels" && d.kind === "dn3-ui")
-        data.dns_endpoints = {
-          dns: d.dns_public_dns,
-          dot: d.dns_public_dot,
-          doh: d.dns_public_doh,
-          doq: d.dns_public_doq,
-          kariz: !!d.dns_kariz,
-        };
+      if (k === "panels" && d.kind === "dn3-ui") {
+        const cards = [...f.querySelectorAll(".dns-entry-card")];
+        const rows = cards
+          .map((card) => {
+            const val = (key) =>
+              card.querySelector(`[data-dns-field="${key}"]`)?.value.trim() || "";
+            return {
+              flag: val("flag"),
+              label: val("label"),
+              dns: val("dns"),
+              dot: val("dot"),
+              doh: val("doh"),
+              doq: val("doq"),
+            };
+          })
+          .filter((r) => r.dns || r.dot || r.doh || r.doq);
+        if (rows.length <= 1 && !rows[0]?.flag && !rows[0]?.label) {
+          const single = rows[0] || {};
+          data.dns_endpoints = {
+            dns: single.dns || "",
+            dot: single.dot || "",
+            doh: single.doh || "",
+            doq: single.doq || "",
+            kariz: !!d.dns_kariz,
+          };
+        } else {
+          data.dns_endpoints = {
+            items: rows,
+            kariz: !!d.dns_kariz,
+          };
+        }
+      }
       if (k === "discounts")
         data.expires_at = d.expires_at ? Date.parse(d.expires_at) : 0;
       if (k === "plans") {
@@ -1578,6 +1718,60 @@ async function editor(k, x) {
   );
   if (k === "panels") {
     const f = modal.querySelector("form");
+    const dnsRowsEl = f.querySelector("#dnsRows");
+    const addBtn = f.querySelector("#addDnsRowBtn");
+    const readDnsCards = () =>
+      [...dnsRowsEl.querySelectorAll(".dns-entry-card")].map((card) => {
+        const val = (field) =>
+          card.querySelector(`[data-dns-field="${field}"]`)?.value || "";
+        return {
+          flag: val("flag"),
+          label: val("label"),
+          dns: val("dns"),
+          dot: val("dot"),
+          doh: val("doh"),
+          doq: val("doq"),
+        };
+      });
+    const renderDnsCards = (rows) => {
+      dnsRowsEl.innerHTML = rows
+        .map((r, i) => dnsRowMarkup(r, i, rows.length))
+        .join("");
+      if (addBtn) addBtn.disabled = rows.length >= MAX_DNS_ROWS;
+    };
+    if (addBtn) {
+      addBtn.onclick = () => {
+        const rows = readDnsCards();
+        if (rows.length >= MAX_DNS_ROWS) return notice("dnsMaxRows", true);
+        rows.push({ flag: "", label: "", dns: "", dot: "", doh: "", doq: "" });
+        renderDnsCards(rows);
+        dnsRowsEl.lastElementChild?.querySelector('[data-dns-field="dns"]')?.focus();
+      };
+    }
+    dnsRowsEl.addEventListener("change", (ev) => {
+      if (ev.target.dataset?.dnsField === "flag") {
+        const card = ev.target.closest(".dns-entry-card");
+        const meta = dnsFlagMeta(ev.target.value);
+        const badge = card?.querySelector(".dns-flag-preview");
+        if (badge) badge.textContent = meta ? meta.emoji : "🌐";
+      }
+    });
+    dnsRowsEl.addEventListener("click", (ev) => {
+      const btnEl = ev.target.closest("[data-dns-act]");
+      if (!btnEl) return;
+      const card = btnEl.closest(".dns-entry-card");
+      const idx = Number(card?.dataset.dnsRow ?? -1);
+      const rows = readDnsCards();
+      if (idx < 0 || idx >= rows.length) return;
+      const act = btnEl.dataset.dnsAct;
+      if (act === "remove" && rows.length > 1) rows.splice(idx, 1);
+      else if (act === "up" && idx > 0)
+        [rows[idx - 1], rows[idx]] = [rows[idx], rows[idx - 1]];
+      else if (act === "down" && idx < rows.length - 1)
+        [rows[idx + 1], rows[idx]] = [rows[idx], rows[idx + 1]];
+      else return;
+      renderDnsCards(rows);
+    });
     f.elements.kind.onchange = () => {
       const dns = f.elements.kind.value === "dn3-ui";
       f.elements.sub_base_url.required = !dns;
@@ -2122,6 +2316,26 @@ async function miniBody() {
             <div class="line" style="font-size:12.5px"><span>${label("used")}: ${(l.used / l.unit).toFixed(2)} GB</span>${!detail.shared ? `<b>${label("remaining")}: ${l.total ? (Math.max(0, l.total - l.used) / l.unit).toFixed(2) + " GB" : label("unlimited")}</b>` : ""}</div>
             ${l.expiry > 0 ? `<small class="muted" style="display:block;margin-top:6px">${label("expires")}: ${fmtDate(l.expiry - 1)}</small>` : ""}
             ${l.ip ? `<small class="muted" style="display:block;margin-top:4px">${label("registered")}: <code class="ltr">${esc(l.ip)}</code></small>` : ""}
+            ${
+              Array.isArray(l.dns_entries) && l.dns_entries.length
+                ? `<div class="ma-dns-list">${l.dns_entries
+                    .map(
+                      (en) => `<div class="ma-dns-group">
+                        <div class="ma-dns-head"><span>${esc(en.emoji || "🌐")}</span><strong>${esc(en.label || t.dns)}</strong></div>
+                        ${Object.entries(en.addresses || {})
+                          .map(
+                            ([proto, addr]) => `<div class="ma-dns-row">
+                              <span class="chip dns">${esc(proto)}</span>
+                              <code class="ltr">${esc(addr)}</code>
+                              <button type="button" class="soft btn-sm" data-copy-text="${esc(addr)}">${icon("copy")}</button>
+                            </div>`,
+                          )
+                          .join("")}
+                      </div>`,
+                    )
+                    .join("")}</div>`
+                : ""
+            }
           </div>`;
         })
         .join("");

@@ -1809,7 +1809,7 @@ async function handle(
     }
 
     if (action === "svclinks") {
-      const { uris, dnsEndpoints } = await fetchSubscriptionConfigs(e, sub.id);
+      const { uris, dnsEndpoints, dnsEntries } = await fetchSubscriptionConfigs(e, sub.id);
       const blocks: string[] = [];
       const buttons: Button[][] = [];
       if (uris.length) {
@@ -1827,7 +1827,25 @@ async function handle(
         }
         blocks.push(acc.trim());
       }
-      if (dnsEndpoints.length) {
+      if (dnsEntries.length) {
+        blocks.push(`📡 <b>${escHtml(t.dnsEndpointsShort)}</b>`);
+        for (const entry of dnsEntries) {
+          if (entry.label || dnsEntries.length > 1) {
+            blocks.push(
+              `${entry.emoji || "🌐"} <b>${escHtml(entry.label || t.dns)}</b>`,
+            );
+          }
+          for (const [proto, addr] of Object.entries(entry.addresses)) {
+            blocks.push(`• <b>${escHtml(proto)}</b>: <code>${escHtml(addr)}</code>`);
+            const prefix = entry.emoji ? `${entry.emoji} ` : "📋 ";
+            const btnLabel =
+              entry.label && dnsEntries.length > 1
+                ? `${prefix}${entry.label} · ${proto}`
+                : `${prefix}${proto}`;
+            buttons.push([copyBtn(btnLabel.slice(0, 48), addr)]);
+          }
+        }
+      } else if (dnsEndpoints.length) {
         blocks.push(`📡 <b>${escHtml(t.dnsEndpointsShort)}</b>`);
         for (const ep of dnsEndpoints) {
           for (const [proto, addr] of Object.entries(ep)) {
