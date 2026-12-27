@@ -339,7 +339,7 @@ export async function activate(
     const existingLimit =
       quota && own ? await reusableDnsLimit(e, link, own, quota, now) : null;
     const nativeBytes = quota
-      ? (existingLimit ?? (await reconcileQuota(e, sub, quota, now, link.id)))
+      ? (existingLimit ?? (await reconcileQuota(e, sub, quota, now, { activating: link.id })))
       : quota === 0
         ? 0
         : own

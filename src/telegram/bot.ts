@@ -742,7 +742,7 @@ async function handle(
       if (!v) return `🔴 ${l.kind} · ${t.offline}`;
       const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
       const used =
-        l.kind === "dn3-ui" && !pooled ? metered(l, v.down) : v.up + v.down;
+        l.kind === "dn3-ui" || pooled ? metered(l, v.up + v.down) : v.up + v.down;
       const expires =
         v.expiry > 0
           ? fmtDate(v.expiry - 1)
@@ -2022,7 +2022,7 @@ async function handle(
       }
       const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
       const used =
-        l.kind === "dn3-ui" && !pooled ? metered(l, v.down) : v.up + v.down;
+        l.kind === "dn3-ui" || pooled ? metered(l, v.up + v.down) : v.up + v.down;
       const rem = v.total
         ? formatBytesSmart(Math.max(0, v.total - used), unit, isFa)
         : t.unlimited;

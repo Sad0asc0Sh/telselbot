@@ -157,13 +157,17 @@ export class ThreeXUI
     }
     return true;
   }
-  async getClientTraffic(email: string) {
+  async getClientTraffic(email: string, previousCounter = 0) {
     const t = await this.api<Traffic | null>(
       "/clients/traffic/" + segment(email),
     );
-    if (t === null)
+    // A missing traffic row is normal before first use. Never interpret a
+    // missing reading after use as a reset or charge the same bytes twice.
+    if (t === null && previousCounter === 0)
       return { up: 0, down: 0, total: 0, expiryTime: 0, enable: true };
-    check(t && Number.isFinite(t.up + t.down), "upstream");
+    check(t && Number.isSafeInteger(t.up) && t.up >= 0 &&
+      Number.isSafeInteger(t.down) && t.down >= 0 &&
+      Number.isSafeInteger(t.up + t.down), "upstream", 502);
     return t;
   }
   async getOnlineClients() {

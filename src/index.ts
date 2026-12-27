@@ -396,8 +396,8 @@ app.get("/api/miniapp/services/:id", async (c) => {
       const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
       const used =
         stats
-          ? l.kind === "dn3-ui" && !pooled
-            ? metered(l, stats.down)
+          ? l.kind === "dn3-ui" || pooled
+            ? metered(l, stats.up + stats.down)
             : stats.up + stats.down
           : l.metered_bytes;
       return {

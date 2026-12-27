@@ -178,7 +178,7 @@ async function lifetime(e: Env, s: Settings, now: number) {
             if (dns.name !== l.client_name) return;
             meter = meterUpdate(e, l, dns.used_bytes, remove);
           } else if (l.quota_bytes !== null) {
-            const vpn = await p.getClientTraffic(l.external_client_id);
+            const vpn = await p.getClientTraffic(l.external_client_id, l.counter_bytes);
             meter = meterUpdate(e, l, vpn.up + vpn.down, remove);
           }
           if (remove) await p.deleteClient(l.external_client_id);
@@ -361,9 +361,9 @@ async function reminders(e: Env, s: Settings, now: number) {
       e,
       `SELECT s.id,s.telegram_id,s.sub_token,s.quota_bytes,u.lang,p.name AS plan_name,
               COALESCE(SUM(l.metered_bytes),0) AS used_bytes,
-              COALESCE(MAX(l.expires_at),0) AS max_exp
+              COALESCE(MAX(CASE WHEN l.status!='deleted' THEN l.expires_at END),0) AS max_exp
          FROM subscriptions s
-         JOIN subscription_links l ON l.subscription_id=s.id AND l.status!='deleted'
+         JOIN subscription_links l ON l.subscription_id=s.id
          JOIN users u ON u.telegram_id=s.telegram_id
          JOIN plans p ON p.id=s.plan_id
         WHERE s.status='active' AND s.quota_bytes>0 AND p.trial=0

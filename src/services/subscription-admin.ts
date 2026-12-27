@@ -22,7 +22,7 @@ import { GiB } from "../providers/threexui";
 import { sharedUsage } from "../portal";
 import { refreshStatus } from "./dns";
 import { bundleBytes, metered, meterUpdate, reconcileQuota } from "./quota";
-import { links, lockLinks, unlockLinks } from "./subscriptions";
+import { links, lockLinks, resetRetiredMeters, unlockLinks } from "./subscription-links";
 
 type ExpiryMode = "keep" | "days_from_now" | "delta_days" | "date" | "unlimited";
 
@@ -149,7 +149,7 @@ export async function getAdminSubscription(e: Env, sid: string) {
             check(p.kind === "3x-ui");
             const [c, tr] = await Promise.all([
               p.getClient(l.external_client_id),
-              p.getClientTraffic(l.external_client_id),
+              p.getClientTraffic(l.external_client_id, l.counter_bytes),
             ]);
             check(c.subId === l.sub_id, "conflict", 409);
             live = {
@@ -157,7 +157,7 @@ export async function getAdminSubscription(e: Env, sid: string) {
               enabled: c.enable,
               up: tr.up,
               down: tr.down,
-              used: tr.up + tr.down,
+              used: pooled ? metered(l, tr.up + tr.down) : tr.up + tr.down,
               total: tr.total || Math.round(l.volume_gb * unit),
               unit,
               expiry: tr.expiryTime || l.expires_at,
@@ -281,15 +281,15 @@ export async function getAdminSubscription(e: Env, sid: string) {
 }
 
 export async function resetServiceUsage(e: Env, sid: string, actor: string) {
-  const sub = await required<Subscription>(
-    e,
-    "SELECT * FROM subscriptions WHERE id=?",
-    sid,
-  );
-  check(!["deleted", "processing"].includes(sub.status), "conflict", 409);
-  check(!(await one(e, pendingOrderSql, sid, sid)), "busy", 409);
   check(await lockLinks(e, sid), "busy", 409);
   try {
+    const sub = await required<Subscription>(
+      e,
+      "SELECT * FROM subscriptions WHERE id=?",
+      sid,
+    );
+    check(!["deleted", "processing"].includes(sub.status), "conflict", 409);
+    check(!(await one(e, pendingOrderSql, sid, sid)), "busy", 409);
     const activeLinks = await links(e, sid);
     for (const l of activeLinks) {
       if (l.external_client_id) {
@@ -322,10 +322,11 @@ export async function resetServiceUsage(e: Env, sid: string, actor: string) {
       }
       await run(
         e,
-        "UPDATE subscription_links SET metered_bytes=0,counter_bytes=0,quota_paused=0 WHERE id=?",
+        "UPDATE subscription_links SET metered_bytes=0,counter_bytes=0 WHERE id=?",
         l.id,
       );
     }
+    if (sub.quota_bytes !== null) await resetRetiredMeters(e, sid).run();
     if (sub.quota_bytes && sub.quota_bytes > 0) {
       await reconcileQuota(e, sid, sub.quota_bytes, Date.now());
     }
@@ -806,7 +807,7 @@ export async function updateSubscription(
              inbound_ids='[]',group_ids=excluded.group_ids,speed_mbps=excluded.speed_mbps,
              reset_mode=excluded.reset_mode,expires_at=excluded.expires_at,reminded_at=0,
              locked_until=excluded.locked_until,checked_at=0,ip_expires_at=0,ip_edge_verified=0,
-             metered_bytes=0,counter_bytes=0,quota_paused=0`,
+             metered_bytes=CASE WHEN ? THEN metered_bytes ELSE 0 END,counter_bytes=0,quota_paused=0`,
           sid,
           t.panel_id,
           clientName,
@@ -817,6 +818,7 @@ export async function updateSubscription(
           t.reset_mode,
           newExp,
           lockUntil,
+          Number(wasBundled && willBeBundled),
         );
       } else {
         const p = await provider(e, t.panel_id);
@@ -842,7 +844,7 @@ export async function updateSubscription(
              volume_gb=excluded.volume_gb,inbound_ids=excluded.inbound_ids,group_ids='[]',
              speed_mbps=0,reset_mode='never',expires_at=excluded.expires_at,reminded_at=0,
              locked_until=excluded.locked_until,checked_at=0,ip_expires_at=0,ip_edge_verified=0,
-             metered_bytes=0,counter_bytes=0,quota_paused=excluded.quota_paused`,
+             metered_bytes=CASE WHEN ? THEN metered_bytes ELSE 0 END,counter_bytes=0,quota_paused=excluded.quota_paused`,
           sid,
           t.panel_id,
           clientName,
@@ -854,20 +856,29 @@ export async function updateSubscription(
           newExp,
           lockUntil,
           Number(pooledFinite),
+          Number(wasBundled && willBeBundled),
         );
       }
     }
 
     // Phase C: Delete removed panels only after A & B succeed
     for (const l of removedLinks) {
+      let spent = l.metered_bytes;
       if (l.external_client_id) {
         const p = await provider(e, l.panel_id, true);
         if (p.kind === "dn3-ui") {
           const c = await p.linkedClient(l.external_client_id, l.client_name);
-          if (c) await p.deleteClient(String(c.id));
+          if (c) {
+            spent = metered(l, c.used_bytes);
+            await p.deleteClient(String(c.id));
+          }
         } else {
           const c = await p.getClient(l.external_client_id);
           check(c.subId === l.sub_id, "conflict", 409);
+          if (wasBundled && willBeBundled) {
+            const t = await p.getClientTraffic(l.external_client_id, l.counter_bytes);
+            spent = metered(l, t.up + t.down);
+          }
           await p.deleteClient(l.external_client_id);
         }
       }
@@ -875,14 +886,16 @@ export async function updateSubscription(
         e,
         `UPDATE subscription_links
             SET status='deleted',external_client_id=NULL,client_ip=NULL,
-                ip_expires_at=0,ip_edge_verified=0,metered_bytes=0,counter_bytes=0,quota_paused=0
+                ip_expires_at=0,ip_edge_verified=0,metered_bytes=?,counter_bytes=0,quota_paused=0
           WHERE id=?`,
+        wasBundled && willBeBundled ? spent : 0,
         l.id,
       );
     }
 
     // Phase D: Finalize subscription quota & status
     await e.DB.batch([
+      ...(!willBeBundled ? [resetRetiredMeters(e, sid)] : []),
       query(
         e,
         "UPDATE subscriptions SET quota_bytes=?,quota_checked_at=0 WHERE id=?",

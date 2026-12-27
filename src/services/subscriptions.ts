@@ -5,13 +5,14 @@ import {
   query,
   random,
   required,
-  rows,
   run,
   type Env,
-  type Link,
   type Plan,
 } from "../core";
 import { provider } from "../providers";
+import { reconcileQuota } from "./quota";
+import { links, lockLinks, unlockLinks } from "./subscription-links";
+export { links, lockLinks, unlockLinks };
 
 type SubscriptionSummary = Pick<
   Plan,
@@ -36,36 +37,6 @@ export function subscriptionSummary(
     Number(manage),
   );
 }
-
-export const links = (e: Env, id: string, includeDeleted = false) =>
-  rows<Link>(
-    e,
-    includeDeleted
-      ? `SELECT l.*,p.kind FROM subscription_links l JOIN panels p ON p.id=l.panel_id
-         WHERE l.subscription_id=? ORDER BY l.id`
-      : `SELECT l.*,p.kind FROM subscription_links l JOIN panels p ON p.id=l.panel_id
-         WHERE l.subscription_id=? AND l.status!='deleted' ORDER BY l.id LIMIT 4`,
-    id,
-  );
-
-export async function lockLinks(e: Env, id: string) {
-  const now = Date.now();
-  return !!(await run(
-    e,
-    `UPDATE subscription_links SET locked_until=? WHERE subscription_id=?
-     AND NOT EXISTS(SELECT 1 FROM subscription_links WHERE subscription_id=? AND locked_until>?)`,
-    now + 120000,
-    id,
-    id,
-    now,
-  ));
-}
-export const unlockLinks = (e: Env, id: string) =>
-  run(
-    e,
-    "UPDATE subscription_links SET locked_until=0 WHERE subscription_id=?",
-    id,
-  );
 
 export async function revokeServiceAccess(
   e: Env,
@@ -151,16 +122,48 @@ export async function toggleServiceEnabled(
   check(await lockLinks(e, sid), "busy", 409);
   try {
     const ls = await links(e, sid);
+    const { quota_bytes: cap } = await required<{ quota_bytes: number | null }>(
+      e,
+      "SELECT quota_bytes FROM subscriptions WHERE id=?",
+      sid,
+    );
+    if (cap) {
+      check(
+        !(await one(
+          e,
+          "SELECT 1 FROM orders WHERE subscription_id=? AND kind='renew' AND status IN ('processing','failed')",
+          sid,
+        )),
+        "busy",
+        409,
+      );
+    }
     const targets = ls.filter(
       (l) =>
         l.external_client_id &&
         l.status === "active" &&
-        (!enable || !l.quota_paused),
+        (!enable || !l.quota_paused || !!cap) &&
+        (!enable || !l.ip_expires_at || l.ip_expires_at > Date.now()) &&
+        (!enable || l.expires_at <= 0 || l.expires_at > Date.now()),
     );
     check(targets.length, "conflict", 409);
-    for (const l of targets) {
-      const p = await provider(e, l.panel_id, true);
-      await p.setEnabled(l.external_client_id!, enable);
+    if (cap && enable) {
+      // A sibling may have borrowed the disabled link's entire allowance.
+      const remaining = await reconcileQuota(e, sid, cap, Date.now(), {
+        resume: true,
+      });
+      check(remaining, "quotaExhausted", 409);
+    } else {
+      for (const l of targets) {
+        const p = await provider(e, l.panel_id, true);
+        await p.setEnabled(l.external_client_id!, enable);
+      }
+      if (cap)
+        await run(
+          e,
+          "UPDATE subscription_links SET quota_paused=0 WHERE subscription_id=?",
+          sid,
+        );
     }
     await audit(e, actor, (enable ? "enable:" : "disable:") + sid);
     return { enabled: enable };

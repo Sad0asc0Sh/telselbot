@@ -11,7 +11,7 @@ import {
 import { provider } from "../providers";
 import { GiB } from "../providers/threexui";
 import { GB, type DnsClient } from "../providers/dn3ui";
-import { links, lockLinks, unlockLinks } from "./subscriptions";
+import { links, lockLinks, unlockLinks } from "./subscription-links";
 
 export const bundled = (targets: Target[]) =>
   new Set(targets.map((t) => t.kind)).size === 2;
@@ -55,6 +55,7 @@ interface Reading {
   current?: {
     limit: number;
     enabled: boolean;
+    depleted?: boolean;
     fixed: boolean;
     apply: (bytes: number, enabled: boolean) => Promise<void>;
   };
@@ -67,12 +68,25 @@ async function read(e: Env, l: Link): Promise<Reading> {
   const p = await provider(e, l.panel_id, true);
   let counter: number, current: Reading["current"];
   if (p.kind === "3x-ui") {
-    const [c, t] = await Promise.all([p.getClient(id), p.getClientTraffic(id)]);
+    const [c, t] = await Promise.all([
+      p.getClient(id),
+      p.getClientTraffic(id, l.counter_bytes),
+    ]);
     check(c.subId === l.sub_id, "conflict", 409);
     counter = t.up + t.down;
     current = {
       limit: c.totalGB,
       enabled: c.enable,
+      // 3X-UI switches enable off when traffic reaches the native cap.
+      // Require matching limits and an unexpired account before reviving it.
+      depleted:
+        !c.enable &&
+        t.enable === false &&
+        c.totalGB > 0 &&
+        t.total === c.totalGB &&
+        counter >= c.totalGB &&
+        (c.expiryTime <= 0 || c.expiryTime > Date.now()) &&
+        (t.expiryTime <= 0 || t.expiryTime > Date.now()),
       fixed: !(
         c.reset ||
         c.resetDay ||
@@ -83,7 +97,7 @@ async function read(e: Env, l: Link): Promise<Reading> {
     };
   } else {
     const c = await p.getClient(id);
-    check(c.name === l.client_name, "conflict", 409);
+    check(c.name === l.client_name && String(c.id) === id, "conflict", 409);
     counter = c.used_bytes;
     current = {
       limit: Math.round(c.limit_gb * GB),
@@ -92,12 +106,25 @@ async function read(e: Env, l: Link): Promise<Reading> {
       apply: (bytes, enabled) => p.setQuota(id, bytes, enabled, c),
     };
   }
-  check(Number.isSafeInteger(counter) && counter >= 0, "upstream", 502);
+  check(
+    Number.isSafeInteger(counter) &&
+      counter >= 0 &&
+      Number.isSafeInteger(current.limit) &&
+      current.limit >= 0 &&
+      typeof current.enabled === "boolean",
+    "upstream",
+    502,
+  );
   return { link: l, counter, used: metered(l, counter), current };
 }
 
 export async function measureQuota(e: Env, targets: Link[]) {
-  const readings = await Promise.all(targets.map((l) => read(e, l)));
+  // Preserve healthy counters on a partial outage, but never transfer bytes
+  // or calculate a renewal from an incomplete set of readings.
+  const results = await Promise.allSettled(targets.map((l) => read(e, l)));
+  const readings = results.flatMap((r) =>
+    r.status === "fulfilled" ? [r.value] : [],
+  );
   const writes = readings
     .filter(
       (r) =>
@@ -106,6 +133,8 @@ export async function measureQuota(e: Env, targets: Link[]) {
     )
     .map((r) => meterUpdate(e, r.link, r.counter));
   if (writes.length) await e.DB.batch(writes);
+  for (const result of results)
+    if (result.status === "rejected") throw result.reason;
   return readings;
 }
 
@@ -146,7 +175,7 @@ export async function reusableDnsLimit(
     return null;
   const other = await one<{ used: number }>(
     e,
-    "SELECT COALESCE(SUM(metered_bytes),0) AS used FROM subscription_links WHERE subscription_id=? AND id!=? AND status!='deleted'",
+    "SELECT COALESCE(SUM(metered_bytes),0) AS used FROM subscription_links WHERE subscription_id=? AND id!=?",
     l.subscription_id,
     l.id,
   );
@@ -155,21 +184,40 @@ export async function reusableDnsLimit(
     : null;
 }
 
+// Deleting an expired link does not refund bytes spent in this billing cycle.
+export function measuredTotal(readings: Reading[]) {
+  return readings.reduce(
+    (sum, r) => sum + r.used,
+    readings[0]?.link.retired_bytes ?? 0,
+  );
+}
+
+interface AllocationOptions {
+  activating?: number;
+  periodic?: boolean;
+  resume?: boolean;
+}
+
 function allocations(
   readings: Reading[],
   cap: number,
   now: number,
-  activating?: number,
-  periodic = false,
+  { activating, periodic, resume }: AllocationOptions,
 ) {
-  const remaining = Math.max(
-    0,
-    cap - readings.reduce((sum, r) => sum + r.used, 0),
+  const remaining = Math.max(0, cap - measuredTotal(readings));
+  const running = readings.some(
+    ({ link, current }) =>
+      active(link, now) && (current?.enabled || link.quota_paused),
   );
   const eligible = readings.filter(
     ({ link, current }) =>
       link.id === activating ||
-      (active(link, now) && (current?.enabled || link.quota_paused)),
+      (active(link, now) &&
+        current &&
+        (resume ||
+          current.enabled ||
+          link.quota_paused ||
+          (running && current.depleted && current.fixed))),
   );
   const allowances = new Map(
     eligible.map((r, i) => [
@@ -220,6 +268,9 @@ function allocations(
       return [];
     return [
       {
+        id: link.id,
+        bytes,
+        enabled,
         reducing,
         adjusting,
         async apply(e: Env) {
@@ -251,11 +302,11 @@ export async function reconcileQuota(
   id: string,
   cap: number,
   now: number,
-  activating?: number,
-  periodic = false,
+  options: AllocationOptions = {},
 ) {
+  const { activating } = options;
   let readings = await measureQuota(e, await links(e, id));
-  let plan = allocations(readings, cap, now, activating, periodic);
+  let plan = allocations(readings, cap, now, options);
   async function apply(reducing: boolean) {
     const out = await Promise.allSettled(
       plan.changes
@@ -268,15 +319,39 @@ export async function reconcileQuota(
       502,
     );
   }
-  await apply(true);
-  if (
-    plan.changes.some((c) => c.reducing && c.adjusting) &&
-    (activating !== undefined || plan.changes.some((c) => !c.reducing))
-  ) {
-    // A donor may have used more of its old allowance while we lowered its limit.
-    readings = await measureQuota(e, await links(e, id));
-    plan = allocations(readings, cap, now, activating);
+  for (let pass = 0; pass < 2; pass++) {
     await apply(true);
+    const donors = plan.changes.filter((c) => c.reducing && c.adjusting);
+    if (
+      !donors.length ||
+      (activating === undefined && !plan.changes.some((c) => !c.reducing))
+    )
+      break;
+    // A successful HTTP reply does not prove the smaller limit took effect.
+    const observed = await measureQuota(e, await links(e, id));
+    for (const donor of donors) {
+      const actual = observed.find((r) => r.link.id === donor.id)?.current;
+      check(
+        actual &&
+          (!actual.enabled ||
+            (donor.enabled && actual.fixed && actual.limit === donor.bytes)),
+        "upstream",
+        502,
+      );
+    }
+    if (!pass) {
+      readings = observed;
+      plan = allocations(readings, cap, now, { ...options, periodic: false });
+    } else {
+      // Do not keep chasing a moving split. Check the absolute ceilings against
+      // the latest counters, including a possible overshoot during the last PUT.
+      const outstanding = observed.reduce((sum, r, i) => {
+        const share = plan.allowances.get(r.link.id) ?? 0;
+        const target = readings[i].counter + share;
+        return sum + (share ? Math.max(0, target - r.counter) : 0);
+      }, 0);
+      check(measuredTotal(observed) + outstanding <= cap, "upstream", 502);
+    }
   }
   await apply(false);
   if (activating !== undefined) {
@@ -293,10 +368,13 @@ export async function pollQuotas(e: Env, now: number) {
   const batch = await rows<{ id: string; quota_bytes: number }>(
     e,
     `SELECT id,quota_bytes FROM subscriptions s WHERE s.quota_bytes>0 AND s.status='active'
-     AND s.quota_checked_at<? AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.subscription_id=s.id
+     AND s.quota_checked_at<? AND NOT EXISTS (SELECT 1 FROM subscription_links l
+       WHERE l.subscription_id=s.id AND l.locked_until>?)
+     AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.subscription_id=s.id
        AND o.kind='renew' AND o.status IN ('processing','failed'))
      ORDER BY s.quota_checked_at,s.id LIMIT 2`,
     now - 45000,
+    Date.now(),
   );
   for (const s of batch) {
     if (!(await lockLinks(e, s.id))) continue;
@@ -304,21 +382,20 @@ export async function pollQuotas(e: Env, now: number) {
       // Re-read after locking. A renewal may have changed the allowance.
       const current = await one<{ quota_bytes: number }>(
         e,
-        "UPDATE subscriptions SET quota_checked_at=? WHERE id=? AND status='active' RETURNING quota_bytes",
+        `UPDATE subscriptions SET quota_checked_at=? WHERE id=? AND status='active'
+         AND NOT EXISTS (SELECT 1 FROM orders WHERE subscription_id=subscriptions.id
+           AND kind='renew' AND status IN ('processing','failed')) RETURNING quota_bytes`,
         now,
         s.id,
       );
       if (current?.quota_bytes)
-        await reconcileQuota(
-          e,
-          s.id,
-          current.quota_bytes,
-          now,
-          undefined,
-          true,
-        );
+        await reconcileQuota(e, s.id, current.quota_bytes, now, {
+          periodic: true,
+        });
     } catch {
-      // Other bundles can still be processed when a panel is temporarily down.
+      console.warn(
+        "shared-quota: reconciliation failed, retained last confirmed counters",
+      );
     } finally {
       await unlockLinks(e, s.id);
     }

@@ -72,6 +72,8 @@ export interface Link extends Target {
   volume_gb: number;
   ip_expires_at: number;
   metered_bytes: number;
+  // Subscription-wide total repeated on live rows returned by links().
+  retired_bytes?: number;
   counter_bytes: number;
   quota_paused: number;
   ip_edge_verified?: number;

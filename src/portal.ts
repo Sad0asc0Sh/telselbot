@@ -316,7 +316,7 @@ export function sharedUsage(
   items: { l: Link; stats?: Stats }[],
 ): Stats {
   let up = 0,
-    used = 0;
+    used = items[0]?.l.retired_bytes ?? 0;
   for (const { l, stats } of items) {
     if (stats) up += stats.up;
     used +=
@@ -351,11 +351,11 @@ export async function usage(e: Env, l: Link): Promise<Stats> {
     if (!l.external_client_id) return dnsUsage(l);
     const p = await provider(e, l.panel_id);
     check(p.kind === "dn3-ui");
-    return dnsUsage(l, await p.getClient(l.external_client_id));
+    return dnsUsage(l, await p.linkedClient(l.external_client_id, l.client_name));
   }
   const p = await provider(e, l.panel_id);
   if (l.status === "active" && l.external_client_id && p.kind === "3x-ui")
-    return vpnUsage(l, await p.getClientTraffic(l.external_client_id));
+    return vpnUsage(l, await p.getClientTraffic(l.external_client_id, l.counter_bytes));
   return {
     up: 0,
     down: 0,
@@ -1392,7 +1392,7 @@ export async function portal(c: C) {
         const [part, tr] = await Promise.all([
           upstream(e, l, p, page || vpn.length > 1 ? "v2rayNG" : ua, pooled),
           pooled && l.external_client_id
-            ? p.getClientTraffic(l.external_client_id).catch(() => null)
+            ? p.getClientTraffic(l.external_client_id, l.counter_bytes).catch(() => null)
             : null,
         ]);
         return {

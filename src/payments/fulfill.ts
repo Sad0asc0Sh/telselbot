@@ -26,10 +26,11 @@ import {
   bundleBytes,
   byteShare,
   measureQuota,
+  measuredTotal,
   metered,
   reconcileQuota,
 } from "../services/quota";
-import { links, lockLinks, unlockLinks } from "../services/subscriptions";
+import { links, lockLinks, resetRetiredMeters, unlockLinks } from "../services/subscription-links";
 import { refreshStatus } from "../services/dns";
 import { shortPortal } from "../services/portal-access";
 import { btn, copyBtn, escHtml, send, urlBtn, type Button } from "../telegram/api";
@@ -292,6 +293,7 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
   const sid = o.kind === "topup" ? null : o.subscription_id || id;
   let held = false;
   let shared: Snapshot["shared"];
+  let resetRetired = false;
   try {
     if (sid) {
       const s = JSON.parse(o.snapshot) as Snapshot;
@@ -302,10 +304,10 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
       }
       const targets = await links(e, sid);
       check(targets.length === s.targets.length && targets.length <= 3);
-      if (o.kind === "renew" && bundled(targets) && !s.shared) {
-        const current = await service(e, sid);
+      const current = o.kind === "renew" && !s.shared ? await service(e, sid) : null;
+      if (current && (current.quota_bytes !== null || bundled(targets))) {
         const readings = await measureQuota(e, targets);
-        const used = readings.reduce((sum, l) => sum + l.used, 0);
+        const used = measuredTotal(readings);
         const r = renewal(s);
         const rawBytes = newLimit(
           current.quota_bytes ?? bundleBytes(s.plan.volume_gb),
@@ -324,6 +326,7 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
         );
       }
       shared = s.shared;
+      resetRetired = !!shared && s.mode !== "incremental";
       const results = await Promise.allSettled(
         targets.map((l) => provision(e, o, l, s, retry)),
       );
@@ -342,6 +345,7 @@ export async function finalizePaidOrder(e: Env, id: string, retry = false) {
         id,
       ),
       ...(sid ? [refreshStatus(e, sid)] : []),
+      ...(resetRetired && sid ? [resetRetiredMeters(e, sid)] : []),
       ...(shared
         ? [
             query(
