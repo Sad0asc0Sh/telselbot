@@ -301,30 +301,58 @@ for (const form of document.querySelectorAll("form[data-link]"))
   form.onsubmit = async (e) => {
     e.preventDefault();
     const button = form.querySelector("button[type=submit]");
+    if (button.disabled) return;
     const prev = button.innerHTML;
+    const feedback = form.closest(".dns-hero-card").querySelector(".dns-feedback");
+    const show = (text, error = false) => {
+      if (!feedback) return toast(text);
+      feedback.hidden = false;
+      feedback.dataset.error = String(error);
+      feedback.textContent = text;
+    };
+    const body = JSON.stringify({
+      link_id: Number(form.dataset.link),
+      hours: Number(form.elements.hours.value),
+      ip: form.elements.ip?.value.trim(),
+    });
     button.disabled = true;
-    button.textContent = "…";
+    button.textContent = labels.dnsSaving || "…";
     try {
-      const r = await fetch(
-        location.pathname.replace(/^\/sub\/smart\//, "/s/") + "/dns-ip",
-        {
-          method: "POST",
+      const path = location.pathname.replace(/^\/sub\/smart\//, "/s/") + "/dns-ip";
+      for (let attempt = 0; ; attempt++) {
+        const r = await fetch(path, {
+          method: "POST", body, redirect: "error", cache: "no-store",
           headers: {
             "Content-Type": "application/json",
             "X-CSRF-Token": document.querySelector("[name=csrf]").content,
           },
-          body: JSON.stringify({
-            link_id: Number(form.dataset.link),
-            hours: Number(form.elements.hours.value),
-            ip: form.elements.ip?.value.trim(),
-          }),
-        },
-      );
-      if (!r.ok) throw new Error((await r.json()).error);
-      location.reload();
-    } catch (err) {
-      toast(labels[err.message] || labels.error);
-      button.innerHTML = prev;
-      button.disabled = false;
+        });
+        const data = await r.json();
+        if (r.ok && data.status === "active" && data.ip) {
+          show(labels.dnsSaved || data.ip);
+          location.reload();
+          return;
+        }
+        const seconds = Number(r.headers.get("Retry-After"));
+        // Only retry an explicit pre-write lock refusal. A lost response
+        // may mean the panel has already applied the requested change.
+        if (r.status === 409 && data.error === "busy" && seconds === 1 && attempt < 3) {
+          show(labels.dnsWaiting);
+          await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
+          continue;
+        }
+        const message = data.error === "slow" && seconds > 0
+          ? labels.dnsRetryAfter.replace("{seconds}", String(seconds))
+          : data.error === "large" ? labels.dnsLarge
+          : data.error === "busy" ? labels.dnsBusy
+          : labels[data.error] || labels.dnsUncertain || labels.error;
+        const requestId = r.headers.get("X-DNS-Request-ID");
+        show(requestId ? message + " · #" + requestId.slice(0, 8) : message, true);
+        break;
+      }
+    } catch {
+      show(labels.dnsUncertain || labels.error, true);
     }
+    button.innerHTML = prev;
+    button.disabled = false;
   };

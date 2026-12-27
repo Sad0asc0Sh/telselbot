@@ -19,6 +19,7 @@ export interface DnsSettings {
   general: { domain: string; port: number; whitelist: boolean };
   dns: { listeners: Listener[] };
   api?: { enabled: boolean };
+  cert?: { domain?: string; valid?: boolean };
 }
 export interface Group {
   id: number;
@@ -90,22 +91,50 @@ export class Dn3UI extends Http implements PanelProvider<DnsCreate, DnsClient> {
   constructor(
     url: string,
     token: string,
-    readonly publicEndpoints: PublicDns = {},
+    readonly publicEndpoints: PublicDns & { kariz?: true } = {},
   ) {
     super(url, token, "/api/v1");
+  }
+  private async readSettings() {
+    const settings = await this.json<DnsSettings>("/settings");
+    check(settings?.general && Array.isArray(settings.dns?.listeners), "upstream", 502);
+    check(settings.general.whitelist && settings.api?.enabled !== false, "whitelist");
+    return settings;
   }
   async getSettings() {
     const {
       server_ip,
       general: { domain, port, whitelist },
       dns: { listeners },
-      api,
-    } = await this.json<DnsSettings>("/settings");
-    check(whitelist && api?.enabled !== false, "whitelist");
+    } = await this.readSettings();
     return {
       server_ip,
       general: { domain, port, whitelist },
       dns: { listeners },
+    };
+  }
+  // Admin only. The API reports a single certificate name, not every SAN.
+  // Do not reject valid aliases or cache private panel settings in the portal.
+  async checkIngress() {
+    const [settings, groups] = await Promise.all([this.readSettings(), this.listGroups()]);
+    const dot = formatDot(this.publicEndpoints.dot || "");
+    const warnings: string[] = [];
+    if (dot) {
+      const [host, port] = dot.split(":");
+      const cert = settings.cert;
+      if (!settings.dns.listeners.some(l => l.enabled && l.proto === "dot"))
+        warnings.push("dnsDotListenerOff");
+      if (port) warnings.push("dnsDotCustomPort");
+      if (cert?.valid !== true || !cert.domain) warnings.push("dnsDotCertInvalid");
+      else {
+        const name = cert.domain.toLowerCase();
+        if (name !== host && name !== "*" + host.slice(host.indexOf(".")))
+          warnings.push("dnsDotCertName");
+      }
+    }
+    return {
+      dot, warnings,
+      groups: groups.filter(g => g.enabled).map(({id, name}) => ({id, name})),
     };
   }
   listGroups() {
@@ -263,19 +292,18 @@ export function formatDot(value: string) {
     .replace(/^tls:\/\//i, "")
     .replace(/\/$/, "")
     .replace(/:853$/, "")
+    .replace(/\.(?=:|$)/, "")
     .toLowerCase();
 }
 function normalizeDot(raw: string) {
   const value = raw.trim();
-  const hadTls = /^tls:\/\//i.test(value);
-  const withoutScheme = hadTls ? value.slice(6) : value;
-  const stripped = hadTls ? withoutScheme.replace(/\/$/, "") : withoutScheme;
+  const stripped = value.replace(/^tls:\/\//i, "").replace(/\/$/, "");
   check(
     !/\s|\\|[?#]/.test(value) && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(stripped),
     "badDnsEndpoint",
   );
   const [rawHost, rawPort] = stripped.split(":");
-  const host = rawHost.toLowerCase();
+  const host = rawHost.toLowerCase().replace(/\.$/, "");
   check(publicDomain(host), "badDnsEndpoint");
   if (rawPort === undefined) return host;
   const port = Number(rawPort);

@@ -873,8 +873,13 @@ async function adminBody() {
                   <small class="muted">${label("lastChecked")}: ${x.checked_at ? fmtDate(x.checked_at, true) : "—"}</small>
                   <div class="actions" style="margin-top:12px">
                     ${btn("test", async () => {
-                      const optsList = await api("options?id=" + x.id);
-                      show("healthy", optsList.map((i) => `<div class="row"><div><strong>${esc(i.name)}</strong><small class="mono">#${i.id}</small></div></div>`).join("") || empty());
+                      const dns = x.kind === "dn3-ui" ? await api("dns_check?id=" + x.id) : null;
+                      const optsList = dns ? dns.groups : await api("options?id=" + x.id);
+                      const details = dns?.dot
+                        ? `<p class="mono ltr">DoT · ${esc(dns.dot)}</p>${dns.warnings.map(w => `<p class="field-hint">⚠ ${label(w)}</p>`).join("")}<p class="muted">${label("dnsDotScope")}</p>`
+                        : "";
+                      const groups = optsList.map((i) => `<div class="row"><div><strong>${esc(i.name)}</strong><small class="mono">#${esc(i.id)}</small></div></div>`).join("");
+                      show(dns?.dot ? "dnsPanelTest" : "healthy", details + (groups || empty()));
                     }, "primary-soft btn-sm")}
                     ${btn(x.enabled ? "disable" : "enable", () => write("panel_toggle", { id: x.id, enabled: !x.enabled }), "soft btn-sm")}
                     ${btn("edit", () => editor("panels", x), "soft btn-sm")}

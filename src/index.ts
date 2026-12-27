@@ -59,11 +59,14 @@ app.onError((err, c) => {
           err instanceof SyntaxError ? "invalid" : "error",
           err instanceof SyntaxError ? 400 : 500,
         );
+  const requestId = c.get("dnsRequestId");
   return new Response(JSON.stringify({ error: issue.code }), {
     status: issue.status,
     headers: {
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
+      ...(issue.retryAfter ? { "Retry-After": String(issue.retryAfter) } : {}),
+      ...(requestId ? { "X-DNS-Request-ID": requestId } : {}),
     },
   });
 });

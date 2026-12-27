@@ -1038,6 +1038,15 @@ html[data-theme="light"] .ip-status-banner {
   background: rgba(var(--alert-rgb), 0.12);
   color: var(--alert);
 }
+.dns-feedback:not([hidden]) {
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.dns-feedback[data-error="true"] {
+  color: var(--alert);
+}
 
 .ip-hint-box {
   font-size: 11.5px;

@@ -14,6 +14,7 @@ import {
   hmac,
   integer,
   open,
+  Problem,
   rate,
   required,
   seal,
@@ -29,7 +30,7 @@ import { links } from "./payments/fulfill";
 import { provider, dnsMeta } from "./providers";
 import { endpoints, GB, ipAddress, type DnsClient } from "./providers/dn3ui";
 import { GiB, type ThreeXUI } from "./providers/threexui";
-import { activate, ipHours } from "./services/dns";
+import { activate, dnsLimitReached, ipHours } from "./services/dns";
 import { metered } from "./services/quota";
 import { origin } from "./auth";
 import { toJalali } from "./utils/jalali";
@@ -282,6 +283,17 @@ type Stats = {
   status: string;
 };
 
+function dnsStatus(l: Link, client?: DnsClient | null) {
+  const now = Date.now();
+  if (l.expires_at > 0 && l.expires_at <= now) return "expired";
+  if (l.ip_expires_at > 0 && l.ip_expires_at <= now) return "pending_ip";
+  if (l.status !== "active" || !client) return l.status;
+  if (l.quota_paused || dnsLimitReached(client)) return "blocked";
+  if (!client.enabled) return "disabled";
+  if (client.blocked !== false) return "blocked";
+  return client.throttled ? "throttled" : l.status;
+}
+
 function dnsUsage(l: Link, client?: DnsClient | null): Stats {
   const total = client
     ? client.limit_gb
@@ -295,16 +307,7 @@ function dnsUsage(l: Link, client?: DnsClient | null): Stats {
     down: client?.used_bytes ?? l.counter_bytes,
     total,
     expiry: l.expires_at,
-    status:
-      l.status === "pending_ip" || !client
-        ? l.status
-        : client.blocked
-          ? "blocked"
-          : !client.enabled
-            ? "disabled"
-            : client.throttled
-              ? "throttled"
-              : l.status,
+    status: dnsStatus(l, client),
   };
 }
 
@@ -512,6 +515,7 @@ export async function portalAccess(c: C) {
 }
 
 export async function dnsIp(c: C) {
+  const started = Date.now();
   const edge = portalEdge(c);
   if (edge) {
     check(c.req.header("Origin") === edge.origin, "auth", 403);
@@ -531,7 +535,6 @@ export async function dnsIp(c: C) {
     403,
   );
   const [sub, s] = await Promise.all([subByToken(e, managed?.sub_token || token), settings(e, true)]);
-  await rate(e, "dns:" + sub.id, 5, 300);
   const body = await c.req.json<{
     link_id: number;
     ip?: string;
@@ -542,16 +545,30 @@ export async function dnsIp(c: C) {
     "badIP",
   );
   check(!body.ip || (!edge && on(s, "manual_ip")), "auth", 403);
-  return c.json(
-    await activate(
+  const requestId = crypto.randomUUID();
+  c.set("dnsRequestId", requestId);
+  const stages: Record<string, number> = {};
+  const mark = (name: string) => { stages[name] = Date.now() - started; };
+  let result = "error";
+  try {
+    const registered = await activate(
       e,
       sub.id,
       integer(body.link_id),
       edge?.ip || body.ip || c.req.header("CF-Connecting-IP") || "",
       body.hours === undefined ? 0 : integer(body.hours, 0, 168),
       !!edge,
-    ),
-  );
+      { mark, admit: () => rate(e, "dns:" + sub.id, 5, 300) },
+    );
+    result = "active";
+    return c.json(registered, 200, { "X-DNS-Request-ID": requestId });
+  } catch (err) {
+    if (err instanceof Problem) result = err.code;
+    throw err;
+  } finally {
+    // Elapsed milliseconds only. Never log bearer URLs, client IPs or panel responses.
+    console.info({ event: "dns-registration", requestId, result, stages, totalMs: Date.now() - started });
+  }
 }
 
 function rawResponse(
@@ -648,6 +665,7 @@ function renderPortalPage(opts: {
     ips: string[];
     addresses: Record<string, string>;
     groups: string[];
+    kariz?: boolean;
   }[];
   dnsTotal: number;
   detectedIp: string;
@@ -804,20 +822,31 @@ function renderPortalPage(opts: {
 
   // Native Smart DNS Live IP Cards (shown right on Dashboard for instant visibility!)
   const dnsCardsHtml = dnsRecords
-    .map(({ stats, l, ips, addresses, groups }) => {
-      const matched = detectedIp && ips.includes(detectedIp);
+    .map(({ stats, l, ips, addresses, groups, kariz }) => {
+      const synced = ips.length === 1 && ips[0] === l.client_ip && (!kariz || l.ip_edge_verified);
+      const status = shared?.status === "quotaExhausted" ? "blocked"
+        : !synced && ["active", "throttled"].includes(stats.status) ? "pending_ip"
+        : stats.status;
+      const matched = ["active", "throttled"].includes(status) && synced && detectedIp && ips.includes(detectedIp);
       const hasAnyIp = ips.length > 0;
+      const familyChange = detectedIp && l.client_ip &&
+        detectedIp.includes(":") !== l.client_ip.includes(":");
       const canActivate =
         ["active", "pending_ip"].includes(l.status) &&
         (!l.expires_at || l.expires_at > Date.now());
-      const bannerCls = matched ? "" : hasAnyIp || !detectedIp ? " warn" : " warn";
-      const bannerText = matched
-        ? t.ipMatched
-        : hasAnyIp && detectedIp
-          ? t.ipMismatch
-          : !detectedIp
-            ? t.ipNoDetect
-            : t.ipNotSet;
+      const bannerCls = matched ? "" : " warn";
+      const bannerText = (() => {
+        if (matched) return kariz ? t.dnsEdgePending : t.ipMatched;
+        if (stats.status === "offline") return t.dnsOffline;
+        if (shared?.status === "quotaExhausted") return t.quotaExhausted;
+        if (status === "blocked") return t.dnsBlocked;
+        if (status === "disabled" || status === "expired") return t[status];
+        if (stats.status === "pending_ip" && hasAnyIp) return t.dnsLeaseInactive;
+        if (hasAnyIp && !synced) return t.dnsOutOfSync;
+        if (!detectedIp) return t.ipNoDetect;
+        if (familyChange) return t.dnsFamilyChange;
+        return hasAnyIp ? t.ipMismatch : t.ipNotSet;
+      })();
       const btnText = matched
         ? t.ipBtnRefresh
         : hasAnyIp
@@ -840,7 +869,7 @@ function renderPortalPage(opts: {
       return `<section class="dns-hero-card${!matched && canActivate ? " needs-ip" : ""}">
         <div class="dns-head">
           <div class="dns-title">${I.dns}<span>${esc(t.dns)}</span></div>
-          <span class="dns-state-pill ${stats.status === "active" && matched ? "" : stats.status === "expired" || stats.status === "blocked" ? "alert" : "warn"}">${esc(t[stats.status] || stats.status)}</span>
+          <span class="dns-state-pill ${status === "active" && matched ? "" : status === "expired" || status === "blocked" ? "alert" : "warn"}">${esc(t[status] || status)}</span>
         </div>
 
         <div class="ip-compare">
@@ -851,7 +880,7 @@ function renderPortalPage(opts: {
           <div class="ip-arrow">${I.arrow}</div>
           <div class="ip-box${hasAnyIp ? (matched ? " matched" : "") : ""}">
             <small>${esc(t.registered)}</small>
-            <code dir="ltr">${esc(ips.join(" · ") || t.ipUnsetShort)}</code>
+            <code dir="ltr">${esc(stats.status === "offline" ? "—" : ips.join(" · ") || t.ipUnsetShort)}</code>
           </div>
         </div>
 
@@ -874,7 +903,8 @@ function renderPortalPage(opts: {
                  <button type="submit" class="dns-submit-btn${!matched && hasAnyIp ? " warn" : ""}"${!detectedIp && !on(s, "manual_ip") ? " disabled" : ""}>
                    ${I.zap}<span>${esc(btnText)}</span>
                  </button>
-               </form>`
+               </form>
+               <div class="dns-feedback" role="status" aria-live="polite" hidden></div>`
             : ""
         }
 
@@ -889,7 +919,7 @@ function renderPortalPage(opts: {
         ${
           endpointRows
             ? `<div class="action-dropdown-menu dns-card-endpoints">${endpointRows}</div>`
-            : `<p class="ip-hint-box">${esc(t.noDnsEndpoint)}</p>`
+            : stats.status === "offline" ? "" : `<p class="ip-hint-box">${esc(t.noDnsEndpoint)}</p>`
         }
       </section>`;
     })
@@ -924,6 +954,9 @@ function renderPortalPage(opts: {
       "disabled",
       "badLease",
       "quotaExhausted",
+      "dnsThroughPortal", "dnsIPv4Only", "dnsBlocked", "whitelist", "setup",
+      "conflict", "expired", "invalid", "dnsWaiting", "dnsSaving", "dnsSaved",
+      "dnsUncertain", "dnsRetryAfter", "dnsLarge", "dnsBusy",
     ].map((k) => [k, t[k] || k]),
   );
 
@@ -932,7 +965,7 @@ function renderPortalPage(opts: {
   const primaryDnsValue = (() => {
     const addrs = dnsRecords[0]?.addresses;
     if (!addrs) return "";
-    return addrs.dns || Object.values(addrs)[0] || "";
+    return addrs.DNS || Object.values(addrs)[0] || "";
   })();
 
   const countLabel = (n: number) =>
@@ -1245,7 +1278,7 @@ ${
          <div class="guide-card">
            <div class="guide-step"><b>${isFa ? "۱" : "1"}</b><span>${esc(t.dnsStep1)}</span></div>
            <div class="guide-step"><b>${isFa ? "۲" : "2"}</b><span>${esc(t.dnsStep2)}</span></div>
-           <div class="guide-step"><b>${isFa ? "۳" : "3"}</b><span>${esc(t.dnsStep3)}</span></div>
+           <div class="guide-step"><b>${isFa ? "۳" : "3"}</b><span>${esc(dnsRecords.some(r => r.addresses.DoT && !r.addresses.DoT.includes(":")) ? t.dnsPrivateGuide : t.dnsStep3)}</span></div>
          </div>
          <div class="section-title">${esc(t.dnsEndpointsTitle)}</div>
          ${dnsRecords
@@ -1258,7 +1291,7 @@ ${
                      <button type="button" class="ip-copy-btn" data-copy-val="${esc(v)}">${I.copy} ${esc(t.copy)}</button>
                    </div>`,
                  )
-                 .join("") || `<p class="ip-hint-box">${esc(t.noDnsEndpoint)}</p>`
+                 .join("") || `<p class="ip-hint-box">${esc(r.stats.status === "offline" ? t.dnsOffline : t.noDnsEndpoint)}</p>`
              }</div>`,
            )
            .join("")}
@@ -1387,6 +1420,7 @@ export async function portal(c: C) {
         const stats = dnsUsage(displayLink, client);
         return {
           l: displayLink,
+          kariz: p.publicEndpoints.kariz,
           stats,
           ips: client?.ips ?? [],
           addresses: endpoints(meta.settings, p.publicEndpoints),
@@ -1405,9 +1439,17 @@ export async function portal(c: C) {
     v.status === "fulfilled" ? [v.value] : [],
   );
   const parts = vpnRecords.map((v) => v.part);
-  const records = dnsResults.flatMap((r) =>
-    r.status === "fulfilled" ? [r.value] : [],
-  );
+  const records = dnsResults.flatMap((r, index) => {
+    if (r.status === "fulfilled") return [r.value];
+    if (!page || !(r.reason instanceof Problem) || r.reason.code !== "upstream") return [];
+    // A transient panel failure must not hide the retry form or imply that the
+    // last address in D1 is still allowed by a live resolver.
+    const l = dns[index];
+    return [{
+      l, stats: { ...dnsUsage(l), status: "offline" }, ips: [],
+      addresses: {}, groups: [], kariz: undefined,
+    }];
+  });
   const measured = new Map(
     [...vpnRecords, ...records].map((x) => [x.l.id, x.stats]),
   );
@@ -1420,6 +1462,7 @@ export async function portal(c: C) {
         );
   if (!page) {
     check(!vpn.length || parts.length, "upstream", 502);
+    check(parts.length || records.length || !dnsResults.length, "upstream", 502);
     check(parts.length || records.length, "expired", 410);
     const addresses = records.flatMap((r) =>
       Object.entries(r.addresses).map(([k, v]) => k + " = " + v),

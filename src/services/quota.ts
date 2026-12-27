@@ -10,7 +10,7 @@ import {
 } from "../core";
 import { provider } from "../providers";
 import { GiB } from "../providers/threexui";
-import { GB } from "../providers/dn3ui";
+import { GB, type DnsClient } from "../providers/dn3ui";
 import { links, lockLinks, unlockLinks } from "./subscriptions";
 
 export const bundled = (targets: Target[]) =>
@@ -117,11 +117,50 @@ function active(l: Link, now: number) {
   );
 }
 
+// A live, fixed DNS allocation can move to another address without borrowing
+// a single byte from a sibling. Never use it to resume or expand an allocation.
+export async function reusableDnsLimit(
+  e: Env,
+  l: Link,
+  c: DnsClient,
+  cap: number,
+  now: number,
+) {
+  const limit = Math.round(c.limit_gb * GB);
+  if (
+    !l.external_client_id ||
+    !l.client_ip ||
+    c.ips.length !== 1 ||
+    c.ips[0] !== l.client_ip ||
+    !active(l, now) ||
+    l.quota_paused ||
+    !c.enabled ||
+    c.blocked ||
+    c.throttled ||
+    c.reset !== "never" ||
+    c.speed_mbps !== 0 ||
+    !Number.isSafeInteger(limit) ||
+    c.used_bytes < l.counter_bytes ||
+    limit <= c.used_bytes
+  )
+    return null;
+  const other = await one<{ used: number }>(
+    e,
+    "SELECT COALESCE(SUM(metered_bytes),0) AS used FROM subscription_links WHERE subscription_id=? AND id!=? AND status!='deleted'",
+    l.subscription_id,
+    l.id,
+  );
+  return other && other.used + l.metered_bytes - l.counter_bytes + limit <= cap
+    ? limit
+    : null;
+}
+
 function allocations(
   readings: Reading[],
   cap: number,
   now: number,
   activating?: number,
+  periodic = false,
 ) {
   const remaining = Math.max(
     0,
@@ -138,6 +177,29 @@ function allocations(
       byteShare(remaining, eligible.length, i),
     ]),
   );
+  // Only defer a small *transfer* between healthy, already capped clients.
+  // The total outstanding allowance must still match the shared budget exactly.
+  // Any pause, expiry, reset, exhausted share or changed total forces a rebalance.
+  if (
+    periodic &&
+    remaining > 0 &&
+    eligible.length === readings.length &&
+    readings.every(({ link, current, counter }) => {
+      const share = allowances.get(link.id)!;
+      return (
+        current?.fixed &&
+        current.enabled &&
+        !link.quota_paused &&
+        current.limit > counter &&
+        counter >= link.counter_bytes &&
+        Math.abs(current.limit - counter - share) <=
+          Math.min(16 * 1024 ** 2, share / 10)
+      );
+    }) &&
+    readings.reduce((n, r) => n + r.current!.limit - r.counter, 0) === remaining
+  ) {
+    return { remaining, allowances, changes: [] };
+  }
   const changes = readings.flatMap((r) => {
     const { link, current, counter } = r;
     if (!current) return [];
@@ -190,9 +252,10 @@ export async function reconcileQuota(
   cap: number,
   now: number,
   activating?: number,
+  periodic = false,
 ) {
   let readings = await measureQuota(e, await links(e, id));
-  let plan = allocations(readings, cap, now, activating);
+  let plan = allocations(readings, cap, now, activating, periodic);
   async function apply(reducing: boolean) {
     const out = await Promise.allSettled(
       plan.changes
@@ -246,7 +309,14 @@ export async function pollQuotas(e: Env, now: number) {
         s.id,
       );
       if (current?.quota_bytes)
-        await reconcileQuota(e, s.id, current.quota_bytes, now);
+        await reconcileQuota(
+          e,
+          s.id,
+          current.quota_bytes,
+          now,
+          undefined,
+          true,
+        );
     } catch {
       // Other bundles can still be processed when a panel is temporarily down.
     } finally {

@@ -19,7 +19,7 @@ export interface Env {
 }
 export type App = {
   Bindings: Env;
-  Variables: { user: User; actor: string; csrf: string };
+  Variables: { user: User; actor: string; csrf: string; dnsRequestId?: string };
 };
 export interface User {
   telegram_id: number;
@@ -74,6 +74,7 @@ export interface Link extends Target {
   metered_bytes: number;
   counter_bytes: number;
   quota_paused: number;
+  ip_edge_verified?: number;
 }
 export interface Subscription {
   id: string;
@@ -88,6 +89,7 @@ export class Problem extends Error {
   constructor(
     public code: string,
     public status = 400,
+    public retryAfter?: number,
   ) {
     super(code);
   }
@@ -217,8 +219,11 @@ export async function cache<T>(
   return data;
 }
 export async function rate(e: Env, key: string, max: number, seconds = 60) {
-  const k = "rate:" + key + ":" + Math.floor(Date.now() / (1000 * seconds));
-  check(((await getKV<number>(e, k)) ?? 0) < max, "slow", 429);
+  const window = Math.floor(Date.now() / (1000 * seconds));
+  const k = "rate:" + key + ":" + window;
+  const limited = () => new Problem("slow", 429,
+    Math.max(1, (window + 1) * seconds - Math.floor(Date.now() / 1000)));
+  if (((await getKV<number>(e, k)) ?? 0) >= max) throw limited();
   const { count } = await required<{ count: number }>(
     e,
     "INSERT INTO events(key,expires_at) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count",
@@ -226,7 +231,7 @@ export async function rate(e: Env, key: string, max: number, seconds = 60) {
     Date.now() + seconds * 2000,
   );
   if (count === max) await putKV(e, k, count, seconds);
-  check(count <= max, "slow", 429);
+  if (count > max) throw limited();
 }
 export const encoder = new TextEncoder();
 export function encode(data: Uint8Array) {

@@ -382,6 +382,11 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0, arch
       id,
     );
   if (key === "options") return options(e, integer(id), true);
+  if (key === "dns_check") {
+    const panel = await provider(e, integer(id), true);
+    check(panel.kind === "dn3-ui");
+    return panel.checkIngress();
+  }
   if (key === "messages") return messages(e, integer(id));
   if (key === "subscription") return getAdminSubscription(e, field(id));
   if (key === "user") {

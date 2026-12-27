@@ -7,6 +7,7 @@ import { app } from "../src";
 import { adjust, place } from "../src/financial";
 import { hex, hmac } from "../src/core";
 import { links } from "../src/payments/fulfill";
+import { lockLinks, unlockLinks } from "../src/services/subscriptions";
 import { required, user } from "../src/core";
 import { processUpdate } from "../src/telegram/bot";
 const browserPath =
@@ -128,7 +129,11 @@ it.skipIf(!existsSync(browserPath))(
       await p.locator("dialog svg").waitFor();
       await p.locator("dialog button").click();
       await p.locator("form[data-link] select").selectOption("1");
+      expect(await lockLinks(e, serviceId)).toBe(true);
       await p.locator("form[data-link] button").click();
+      await p.locator(".dns-feedback[data-error=false]").waitFor();
+      expect(mock.clients).toHaveLength(0);
+      await unlockLinks(e, serviceId);
       await p.getByText("پایان مجوز IP", { exact: false }).waitFor();
       expect(mock.clients).toHaveLength(1);
       const [dns] = await links(e, serviceId);
@@ -263,6 +268,9 @@ it.skipIf(!existsSync(browserPath))(
         dns: "9.9.9.10:5353",
         dot: "dns.dgkkala1.ir",
       });
+      await p.getByText("dn3-ui · dn3-ui").locator("../..").getByText("Test connection", { exact: true }).click();
+      await p.locator("dialog").getByText("The panel has no enabled DoT listener.").waitFor();
+      await p.locator("dialog").getByText("Close", { exact: true }).click();
       await p.locator("aside").getByText("Plans", { exact: true }).click();
       await p.getByText("Add", { exact: true }).click();
       await p.fill("dialog [name=name]", "New bundle");
