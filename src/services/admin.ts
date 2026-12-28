@@ -739,21 +739,30 @@ export async function adminWrite(
       await notifyOrder(e, await getOrder(e, id)).catch(() => undefined);
       return { status: "orderCancelled" };
     }
-    case "order_archive":
-    case "order_restore": {
-      const now = key === "order_archive" ? Date.now() : null;
+    case "order_archive": {
       check(
         await run(
           e,
-          "UPDATE orders SET archived_at=CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(archived_at,?) END WHERE id=? AND status IN ('fulfilled','rejected')",
-          now,
-          now,
+          "UPDATE orders SET archived_at=COALESCE(archived_at,?) WHERE id=? AND status='rejected'",
+          Date.now(),
           field(d.id),
         ),
         "orderArchiveUnavailable",
         409,
       );
-      return { status: key === "order_archive" ? "orderArchived" : "orderRestored" };
+      return { status: "orderArchived" };
+    }
+    case "order_restore": {
+      check(
+        await run(
+          e,
+          "UPDATE orders SET archived_at=NULL WHERE id=? AND archived_at IS NOT NULL AND status IN ('fulfilled','rejected')",
+          field(d.id),
+        ),
+        "orderArchiveUnavailable",
+        409,
+      );
+      return { status: "orderRestored" };
     }
     case "approve":
     case "reject":

@@ -308,11 +308,8 @@ export async function open(e: Env, value: string, context: string) {
   );
 }
 export async function bounded(r: Response, size = 2_000_000) {
-  check(
-    r.body && Number(r.headers.get("content-length")) <= size,
-    "large",
-    413,
-  );
+  const len = r.headers.get("content-length");
+  check(r.body && (!len || Number(len) <= size), "large", 413);
   let total = 0;
   const body = r.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({

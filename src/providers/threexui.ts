@@ -114,16 +114,32 @@ export class ThreeXUI
     });
     return { client, url: this.subscriptionUrl(subId) };
   }
+  async getSubLinks(subId: string) {
+    const list = await this.api<string[] | null>(
+      "/clients/subLinks/" + segment(subId),
+    );
+    return Array.isArray(list)
+      ? list.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : [];
+  }
+  async getClientLinks(email: string) {
+    const list = await this.api<string[] | null>(
+      "/clients/links/" + segment(email),
+    );
+    return Array.isArray(list)
+      ? list.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : [];
+  }
   async getClient(email: string) {
     try {
       const data = await this.api<
-        { client: Client; inboundIds: number[] } | Client
+        { client: Client; inboundIds: number[] } | (Client & { inboundIds?: number[] })
       >("/clients/get/" + segment(email));
       const client = "client" in data ? data.client : data;
       check(client?.email === email, "upstream");
       return {
         ...client,
-        inboundIds: "client" in data ? data.inboundIds : undefined,
+        inboundIds: "client" in data ? data.inboundIds : "inboundIds" in data ? data.inboundIds : undefined,
       };
     } catch (err) {
       if (!missingRoute(err)) throw err;

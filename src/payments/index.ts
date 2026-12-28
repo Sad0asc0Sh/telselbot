@@ -1,6 +1,5 @@
 import {
   audit,
-  base,
   check,
   field,
   integer,
@@ -8,6 +7,7 @@ import {
   required,
   rows,
   run,
+  subscriptionBase,
   type Env,
   type Link,
   type Plan,
@@ -318,7 +318,7 @@ export async function summary(e: Env, o: Order, s: Settings) {
   if (o.status === "fulfilled" && o.subscription_id)
     return {
       ...result,
-      url: base(e) + "/s/" + (await service(e, o.subscription_id)).sub_token,
+      url: subscriptionBase(e) + "/s/" + (await service(e, o.subscription_id)).sub_token,
     };
   if (o.status === "pending" && o.method === "card")
     return {

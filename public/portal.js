@@ -183,16 +183,26 @@ if (inlineQr) {
 
 async function copyText(text, btn) {
   try {
+    let copied = false;
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        // Fall back for restricted WebViews (e.g. Telegram / older Android).
+      }
+    }
+    if (!copied) {
       const ta = document.createElement("textarea");
       ta.value = text;
+      ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
       ta.style.opacity = "0";
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
-      const copied = document.execCommand("copy");
+      ta.setSelectionRange(0, text.length);
+      copied = document.execCommand("copy");
       ta.remove();
       if (!copied) return false;
     }
