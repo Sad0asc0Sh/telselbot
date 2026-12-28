@@ -92,7 +92,7 @@ function decimals(x: unknown) {
   check(Number.isFinite(n) && n >= 0 && n <= 1e6);
   return n;
 }
-async function target(e: Env, x: Data, limit: number) {
+async function target(e: Env, x: Data) {
   const id = integer(x.panel_id),
     p = await required<Panel>(
       e,
@@ -113,11 +113,6 @@ async function target(e: Env, x: Data, limit: number) {
   );
   const mode = String(x.reset_mode || "never");
   check(["never", "day", "week", "month"].includes(mode));
-  if (limit && p.kind === "3x-ui") {
-    const vpn = await provider(e, id);
-    check(vpn.kind === "3x-ui");
-    await vpn.requireIpLimit();
-  }
   return [
     id,
     JSON.stringify(p.kind === "3x-ui" ? ids : []),
@@ -133,7 +128,7 @@ export async function savePlan(e: Env, d: Data) {
     e, "SELECT user_limit FROM plans WHERE id=? AND deleted_at IS NULL", id,
   ) : null;
   const limit = d.user_limit === undefined ? prior?.user_limit ?? 0 : integer(d.user_limit, 0, 2147483647);
-  const targets = await Promise.all(d.targets.map((x) => target(e, x, limit)));
+  const targets = await Promise.all(d.targets.map((x) => target(e, x)));
   check(new Set(targets.map((t) => t[0])).size === targets.length);
   check(targets.reduce((n, t) => n + JSON.parse(String(t[1])).length, 0) <= 8);
   const categoryId = integer(d.category_id);
@@ -386,6 +381,11 @@ export async function adminRead(e: Env, key: string, id?: string, page = 0, arch
       id,
     );
   if (key === "options") return options(e, integer(id), true);
+  if (key === "ip_limit_check") {
+    const panel = await provider(e, integer(id), true);
+    check(panel.kind === "3x-ui");
+    return { status: await panel.ipLimitStatus() };
+  }
   if (key === "dns_check") {
     const panel = await provider(e, integer(id), true);
     check(panel.kind === "dn3-ui");

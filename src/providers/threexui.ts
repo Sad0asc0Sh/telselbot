@@ -88,14 +88,32 @@ export class ThreeXUI
   async testConnection() {
     return Array.isArray(await this.listInbounds());
   }
+  async ipLimitStatus() {
+    try {
+      const status = await this.api<{
+        usable?: boolean;
+        enabled?: boolean;
+        installed?: boolean;
+      }>("/server/fail2banStatus");
+      if (status?.enabled === false) return "fail2banDisabled";
+      if (status?.installed === false) return "fail2banMissing";
+      if (status?.usable === true) return "fail2banReady";
+      if (status?.usable === false) return "fail2banUnavailable";
+      return "fail2banUnknown";
+    } catch (err) {
+      if (missingRoute(err)) return "fail2banNoRoute";
+      if (err instanceof PanelError && [401, 403].includes(err.http))
+        return "fail2banDenied";
+      return "fail2banUnknown";
+    }
+  }
   async requireIpLimit() {
-    const status = await this.api<{ usable: boolean }>("/server/fail2banStatus").catch(() => null);
-    check(status?.usable === true, "ipLimitUnavailable", 503);
+    check((await this.ipLimitStatus()) === "fail2banReady", "ipLimitUnavailable", 503);
   }
   async verifyLimits(email: string, subId: string, limit: number) {
     const client = await this.getClient(email);
     check(client.subId === subId && client.limitIp === limit && client.limitHwid === limit,
-      "ipLimitUnavailable", 503);
+      "clientLimitMismatch", 503);
   }
   async createClient(p: Create) {
     check(

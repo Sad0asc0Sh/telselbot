@@ -321,13 +321,18 @@ it.skipIf(!existsSync(browserPath))(
       await p.locator("aside").getByText("Plans", { exact: true }).click();
       await p.getByText("Add", { exact: true }).click();
       await p.fill("dialog [name=name]", "New bundle");
+      vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+        input.endsWith("/server/fail2banStatus") ? new Response("", { status: 404 }) : mock.api(input, init),
+      );
       await p.fill("dialog [name=user_limit]", "2");
       await p.check("dialog [name=panel1]");
       await p.check("dialog [name=ids1]");
       await p.check("dialog [name=panel2]");
+      await p.locator("dialog #ipLimit2").getByText("The Fail2ban status endpoint is unavailable.", { exact: false }).waitFor();
       await p.locator("dialog [name=ids2]").first().check();
       await p.locator("dialog button[type=submit]").click();
       await p.getByText("New bundle").waitFor();
+      vi.stubGlobal("fetch", mock.api);
       expect(await e.DB.prepare("SELECT user_limit FROM plans WHERE name='New bundle'").first()).toEqual({ user_limit: 2 });
 
       // Delete the newly created unused plan from UI and verify removal from DB.

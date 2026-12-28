@@ -467,6 +467,13 @@ async function write(path, data, refresh = true) {
   return result;
 }
 
+async function ipLimitReport(id) {
+  const { status } = await api("ip_limit_check?id=" + id)
+    .catch(() => ({ status: "fail2banUnknown" }));
+  const ready = status === "fail2banReady";
+  return `<p class="field-hint">${ready ? "✓" : "⚠"} ${label(status)}${ready ? "" : " " + label("limitSaleWarning")}</p>`;
+}
+
 // ============================================================================
 // ADMIN PANEL (Shopvpn Enterprise + GlassOps Dark Shell)
 // ============================================================================
@@ -890,12 +897,14 @@ async function adminBody() {
                   <div class="actions" style="margin-top:12px">
                     ${btn("test", async () => {
                       const dns = x.kind === "dn3-ui" ? await api("dns_check?id=" + x.id) : null;
-                      const optsList = dns ? dns.groups : await api("options?id=" + x.id);
+                      const [optsList, report] = dns
+                        ? [dns.groups, ""]
+                        : await Promise.all([api("options?id=" + x.id), ipLimitReport(x.id)]);
                       const details = dns?.dot
                         ? `<p class="mono ltr">DoT · ${esc(dns.dot)}</p>${dns.warnings.map(w => `<p class="field-hint">⚠ ${label(w)}</p>`).join("")}<p class="muted">${label("dnsDotScope")}</p>`
-                        : "";
+                        : report;
                       const groups = optsList.map((i) => `<div class="row"><div><strong>${esc(i.name)}</strong><small class="mono">#${esc(i.id)}</small></div></div>`).join("");
-                      show(dns?.dot ? "dnsPanelTest" : "healthy", details + (groups || empty()));
+                      show(dns ? (dns.dot ? "dnsPanelTest" : "healthy") : "vpnPanelTest", details + (groups || empty()));
                     }, "primary-soft btn-sm")}
                     ${btn(x.enabled ? "disable" : "enable", () => write("panel_toggle", { id: x.id, enabled: !x.enabled }), "soft btn-sm")}
                     ${btn("edit", () => editor("panels", x), "soft btn-sm")}
@@ -1672,7 +1681,7 @@ async function editor(k, x) {
     html += `<p class="field-hint">${label("selectTarget")}</p>`;
     for (const p of panels) {
       const target = existing.find((v) => v.panel_id === p.id);
-      html += `<div>${input("panel" + p.id, p.name + " · " + p.kind, !!target, "checkbox")}<div id="target${p.id}"></div></div>`;
+      html += `<div>${input("panel" + p.id, p.name + " · " + p.kind, !!target, "checkbox")}${p.kind === "3x-ui" ? `<div id="ipLimit${p.id}" role="status"></div>` : ""}<div id="target${p.id}"></div></div>`;
     }
     if (!panels.length) html += empty("selectPanel");
   }
@@ -1802,6 +1811,21 @@ async function editor(k, x) {
   for (const p of panels) {
     const checkbox = modal.querySelector("[name=panel" + p.id + "]");
     const container = $("#target" + p.id);
+    if (p.kind === "3x-ui") {
+      const limit = modal.querySelector("[name=user_limit]");
+      const report = modal.querySelector("#ipLimit" + p.id);
+      let pending;
+      const updateReport = async () => {
+        report.hidden = !checkbox.checked || !(Number(limit.value) > 0);
+        if (report.hidden) return;
+        // The advisory request must never delay inbound selection or saving.
+        pending ??= ipLimitReport(p.id);
+        report.innerHTML = await pending;
+      };
+      limit.addEventListener("input", updateReport);
+      checkbox.addEventListener("change", updateReport);
+      updateReport();
+    }
     checkbox.onchange = async () => {
       if (!checkbox.checked) {
         container.innerHTML = "";

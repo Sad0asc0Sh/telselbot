@@ -6,7 +6,7 @@ import { one, rows, run, type Env } from "../src/core";
 import { adjust } from "../src/financial";
 import { checkout } from "../src/payments";
 import { service } from "../src/payments/fulfill";
-import { savePlan } from "../src/services/admin";
+import { adminRead, savePlan } from "../src/services/admin";
 import { decideDevice } from "../src/services/device-access";
 import { shortPortal } from "../src/services/portal-access";
 import { revokeServiceAccess } from "../src/services/subscriptions";
@@ -110,13 +110,68 @@ it("validates limits, checks server capability and keeps the purchase limit on r
   vi.stubGlobal("fetch", async () =>
     Response.json({ success: true, obj: { usable: false } }),
   );
-  await expect(savePlan(e, { ...plan, user_limit: 2 })).rejects.toThrow(
-    "ipLimitUnavailable",
-  );
   await expect(
     checkout(e, 1, { plan: sub.plan_id, method: "wallet", key: "down" }),
   ).rejects.toThrow("ipLimitUnavailable");
 });
+
+it("saves and edits a limited plan independently of Fail2ban, but checks before charging", async () => {
+  const e = env();
+  const mock = panels();
+  await seed(e);
+  await adjust(e, 1, 200, "fund");
+  const probe = vi.fn(() =>
+    Response.json({ success: true, obj: { usable: false, enabled: false } }),
+  );
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+    input.endsWith("/server/fail2banStatus") ? probe() : mock.api(input, init),
+  );
+  const { id } = (await savePlan(e, { ...plan, user_limit: 2 })) as {
+    id: number;
+  };
+  await savePlan(e, { ...plan, id, name: "Family edited" });
+  expect(probe).not.toHaveBeenCalled();
+  expect(
+    await one(e, "SELECT name,user_limit,enabled FROM plans WHERE id=?", id),
+  ).toEqual({ name: "Family edited", user_limit: 2, enabled: 1 });
+  await expect(adminRead(e, "ip_limit_check", "2")).resolves.toEqual({
+    status: "fail2banDisabled",
+  });
+  await expect(
+    checkout(e, 1, { plan: id, method: "wallet", key: "blocked" }),
+  ).rejects.toThrow("ipLimitUnavailable");
+  expect(await one(e, "SELECT balance FROM users WHERE telegram_id=1")).toEqual(
+    { balance: 200 },
+  );
+  expect(await rows(e, "SELECT id FROM orders")).toEqual([]);
+  vi.stubGlobal("fetch", mock.api);
+  await expect(
+    checkout(e, 1, { plan: id, method: "wallet", key: "ready" }),
+  ).resolves.toMatchObject({ status: "fulfilled" });
+  expect(mock.vpn()).toMatchObject({ limitIp: 2, limitHwid: 2 });
+});
+
+it.each([
+  [404, null, "fail2banNoRoute"],
+  [403, null, "fail2banDenied"],
+  [502, null, "fail2banUnknown"],
+  [200, {}, "fail2banUnknown"],
+  [200, { enabled: true, installed: false, usable: false }, "fail2banMissing"],
+  [200, { usable: false }, "fail2banUnavailable"],
+  [200, { usable: true }, "fail2banReady"],
+] as const)(
+  "reports the panel check result for %s / %j",
+  async (status, obj, result) => {
+    const e = env();
+    await seed(e);
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ success: true, obj }, { status }),
+    );
+    expect(await adminRead(e, "ip_limit_check", "2")).toEqual({
+      status: result,
+    });
+  },
+);
 
 it("requires owner approval, caps HWIDs globally and refuses a second simultaneous IP on one device", async () => {
   const { e, sub, req, raw, alerts, click, mock } = await fixture();
