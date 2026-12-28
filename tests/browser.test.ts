@@ -570,10 +570,24 @@ it.skipIf(!existsSync(browserPath))(
       // A paired browser has a portal cookie, but no Telegram user session.
       e.PORTAL_PASSWORDS = "1";
       const { shortPortal } = await import("../src/services/portal-access");
-      const { approvePair } = await import("../src/services/portal-pair");
+      const { approvePair, cancelPair } = await import("../src/services/portal-pair");
       const alias = (await shortPortal(e, order.id))!.url;
       await p.goto(alias);
       await p.locator("[data-pair-start] button").click();
+      const firstChallenge = await p.locator("#portal-pair").getAttribute("data-challenge");
+      expect(await p.locator("#portal-pair").getAttribute("data-state")).toBe("waiting");
+      expect(await p.locator(".pair-spinner").isVisible()).toBe(true);
+      expect(await p.locator(".pair-icon-ok").isVisible()).toBe(false);
+      expect(await p.locator(".pair-icon-err").isVisible()).toBe(false);
+      expect(await p.locator("#pair-countdown").isVisible()).toBe(true);
+      expect(await cancelPair(e, firstChallenge!, 1)).toBe(true);
+      await p.locator('#portal-pair[data-state="expired"]').waitFor({ timeout: 8000 });
+      expect(await p.locator(".pair-spinner").isVisible()).toBe(false);
+      expect(await p.locator(".pair-icon-err").isVisible()).toBe(true);
+      expect(await p.locator("#pair-timer").isVisible()).toBe(false);
+      await p.locator(".pair-back").click();
+      await p.locator("[data-pair-start] button").click();
+      expect(await p.locator(".pair-spinner").isVisible()).toBe(true);
       const challenge = await p.locator("#portal-pair").getAttribute("data-challenge");
       expect(await approvePair(e, challenge!, 1)).toBe(true);
       await p.locator(".promo-btn.primary").waitFor({ timeout: 8000 });

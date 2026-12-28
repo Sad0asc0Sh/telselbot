@@ -30,7 +30,13 @@ import {
   metered,
   reconcileQuota,
 } from "../services/quota";
-import { links, lockLinks, resetRetiredMeters, unlockLinks } from "../services/subscription-links";
+import {
+  links,
+  lockLinks,
+  newClientName,
+  resetRetiredMeters,
+  unlockLinks,
+} from "../services/subscription-links";
 import { refreshStatus } from "../services/dns";
 import { shortPortal } from "../services/portal-access";
 import { btn, copyBtn, escHtml, send, urlBtn, type Button } from "../telegram/api";
@@ -82,7 +88,7 @@ async function initialize(e: Env, o: Order, s: Snapshot) {
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
         o.id,
         t.panel_id,
-        "u" + crypto.randomUUID().replaceAll("-", "").slice(0, 22),
+        await newClientName(e, t),
         dns ? null : crypto.randomUUID().replaceAll("-", "").slice(0, 24),
         dns ? "pending_ip" : "processing",
         plan.duration_days,

@@ -1,14 +1,48 @@
 const pair = document.querySelector("#portal-pair");
 if (pair) {
   const status = pair.querySelector("#pair-status");
+  const timer = pair.querySelector("#pair-timer");
+  const countdownEl = pair.querySelector("#pair-countdown");
   const payload = new URLSearchParams({
     mode: "pair-poll", challenge: pair.dataset.challenge, proof: pair.dataset.browserSecret,
   });
   pair.removeAttribute("data-browser-secret");
-  const deadline = Date.now() + 5 * 60_000;
-  const expire = () => { status.textContent = "درخواست معتبر نیست یا منقضی شد. دوباره شروع کنید."; };
+  const ttl = Number(pair.dataset.ttl) || 5 * 60_000;
+  const deadline = Date.now() + ttl;
+  const faDigits = (s) => s.replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
+  const renderRemaining = () => {
+    if (!countdownEl) return;
+    const secs = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    const text = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+    countdownEl.textContent = faDigits(text);
+  };
+  let finished = false;
+  let inFlight = false;
+  let pollTimer;
+  const finish = (state, message) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(pollTimer);
+    clearInterval(countdown);
+    if (timer) timer.hidden = true;
+    pair.dataset.state = state;
+    if (status) status.textContent = message;
+  };
+  const expire = () => finish("expired", "درخواست معتبر نیست یا منقضی شد. دوباره شروع کنید.");
+  const countdown = setInterval(() => {
+    if (Date.now() >= deadline) expire();
+    else renderRemaining();
+  }, 1000);
+  renderRemaining();
+  const schedule = () => {
+    if (finished) return;
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, document.hidden ? 7000 : 2500);
+  };
   const poll = async () => {
+    if (finished || inFlight) return;
     if (Date.now() >= deadline) return expire();
+    inFlight = true;
     try {
       const response = await fetch(pair.dataset.action, {
         method: "POST", body: payload, credentials: "same-origin",
@@ -16,13 +50,27 @@ if (pair) {
       });
       if (response.status === 200) {
         const result = await response.json();
-        if (result.state === "ready") { location.replace(pair.dataset.done); return; }
+        if (result.state === "ready") {
+          finish("ready", "ورود تأیید شد! در حال انتقال به پنل…");
+          location.replace(pair.dataset.done);
+          return;
+        }
       }
       if (response.status === 410 || response.status === 403) return expire();
     } catch { /* Retry intermittent connectivity until the request expires. */ }
-    setTimeout(poll, document.hidden ? 7000 : 2500);
+    finally { inFlight = false; }
+    schedule();
   };
-  setTimeout(poll, 1500);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || finished) return;
+    if (Date.now() >= deadline) return expire();
+    renderRemaining();
+    if (!inFlight) {
+      clearTimeout(pollTimer);
+      poll();
+    }
+  });
+  pollTimer = setTimeout(poll, 1500);
 }
 
 document.querySelector("[data-pair-start]")?.addEventListener("submit", (event) => {

@@ -22,7 +22,13 @@ import { GiB } from "../providers/threexui";
 import { sharedUsage } from "../portal";
 import { refreshStatus } from "./dns";
 import { bundleBytes, metered, meterUpdate, reconcileQuota } from "./quota";
-import { links, lockLinks, resetRetiredMeters, unlockLinks } from "./subscription-links";
+import {
+  links,
+  lockLinks,
+  newClientName,
+  resetRetiredMeters,
+  unlockLinks,
+} from "./subscription-links";
 
 type ExpiryMode = "keep" | "days_from_now" | "delta_days" | "date" | "unlimited";
 
@@ -794,7 +800,7 @@ export async function updateSubscription(
         null,
         t.kind,
       );
-      const clientName = "u" + crypto.randomUUID().replaceAll("-", "").slice(0, 22);
+      const clientName = await newClientName(e, t);
       if (t.kind === "dn3-ui") {
         const groups = t.all_groups ? [] : t.group_ids;
         await run(

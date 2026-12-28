@@ -2,7 +2,7 @@ import type { Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import qrcode from "qrcode-generator";
 import { settings } from "../config/settings-schema";
-import { redeemPair, startPair } from "./portal-pair";
+import { pairTtl, redeemPair, startPair } from "./portal-pair";
 import { btn, resolveBotUsername, send } from "../telegram/api";
 import { telegramAction } from "../telegram/commands";
 import {
@@ -276,20 +276,64 @@ async function pairView(
   const qr = qrcode(0, "M");
   qr.addData(link);
   qr.make();
+  const totalSeconds = Math.ceil(pairTtl / 1000);
+  const initialTimer =
+    `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`.replace(
+      /\d/g,
+      (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)],
+    );
   return c.html(`<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>تأیید ورود</title>
+    <noscript><style>.pair-wait{display:none}</style></noscript>
     <style>body{font:1rem system-ui;background:#f3f6fc;color:#172338;margin:0;padding:1rem}
-    main{max-width:24rem;margin:6vh auto;background:white;padding:1.5rem;border-radius:1rem;text-align:center}
-    p{line-height:1.7}strong{font-size:2rem;letter-spacing:.25em}
-    img{display:block;margin:1rem auto}a{display:block;margin:.7rem} [hidden]{display:none}</style></head>
-    <body><main id="portal-pair" data-challenge="${challenge}" data-browser-secret="${browserSecret}" data-action="${root}/access" data-done="${root}">
+    main{max-width:24rem;margin:6vh auto;background:white;padding:1.5rem;border-radius:1rem;text-align:center;box-shadow:0 10px 30px rgba(23,35,56,.08)}
+    h1{margin:0 0 .6rem;font-size:1.55rem}
+    p{line-height:1.7;margin:.5rem 0}
+    strong{display:inline-block;margin:.35rem 0 .9rem;padding:.45rem .6rem .45rem 1.1rem;background:#f3f6fc;border-radius:.75rem;font-size:2rem;letter-spacing:.25em}
+    .pair-wait{display:flex;flex-direction:column;align-items:center;gap:.55rem;margin:.5rem 0 1rem;padding:1rem;background:#f7f9fe;border:1px solid #e2eaf7;border-radius:.85rem}
+    .pair-loader{position:relative;width:52px;height:52px;display:grid;place-items:center}
+    .pair-loader::before{content:"";position:absolute;inset:0;border-radius:50%;background:rgba(23,72,182,.14);animation:pair-pulse 2s ease-out infinite}
+    #portal-pair:not([data-state="waiting"]) .pair-loader::before{display:none}
+    .pair-spinner,.pair-icon{position:relative;width:48px;height:48px;display:block}
+    .pair-spinner{animation:pair-spin 1.6s linear infinite}
+    .pair-track{stroke:#dbe5f7}
+    .pair-arc{stroke:#1748b6;stroke-dasharray:14 111.66;stroke-dashoffset:0;animation:pair-dash 1.35s ease-in-out infinite}
+    .pair-icon{display:none}
+    #portal-pair[data-state="ready"] .pair-spinner,#portal-pair[data-state="expired"] .pair-spinner{display:none}
+    #portal-pair[data-state="ready"] .pair-icon-ok{display:block;color:#16a34a}
+    #portal-pair[data-state="expired"] .pair-icon-err{display:block;color:#dc2626}
+    #pair-status{margin:0;font-size:.95rem;font-weight:500;color:#172338}
+    #portal-pair[data-state="ready"] #pair-status{color:#15803d}
+    #portal-pair[data-state="expired"] #pair-status{color:#b91c1c}
+    .pair-timer{font-size:.85rem;color:#52627a}
+    details{margin:.85rem 0;font-size:.95rem}
+    summary{cursor:pointer;color:#1748b6}
+    img{display:block;margin:1rem auto}
+    a{display:block;margin:.7rem;color:#1748b6}
+    .pair-back{display:inline-block;margin:.6rem 0 0;padding:.55rem 1.1rem;border-radius:.55rem;text-decoration:none;color:#1748b6;font-size:.95rem}
+    .pair-back:hover{text-decoration:underline}
+    #portal-pair[data-state="expired"] .pair-back{background:#1748b6;color:white;font-weight:600;text-decoration:none}
+    [hidden]{display:none!important}
+    @keyframes pair-spin{to{transform:rotate(360deg)}}
+    @keyframes pair-dash{0%{stroke-dasharray:14 111.66;stroke-dashoffset:0}50%{stroke-dasharray:76 49.66;stroke-dashoffset:-28}100%{stroke-dasharray:14 111.66;stroke-dashoffset:-125.66}}
+    @keyframes pair-pulse{0%{transform:scale(.82);opacity:.75}70%{transform:scale(1.18);opacity:0}100%{transform:scale(1.18);opacity:0}}
+    @media (prefers-reduced-motion:reduce){.pair-loader::before{animation:none;opacity:0}.pair-spinner{animation-duration:2.8s}.pair-arc{animation:none;stroke-dasharray:42 84}}</style></head>
+    <body><main id="portal-pair" data-challenge="${challenge}" data-browser-secret="${browserSecret}" data-action="${root}/access" data-done="${root}" data-state="waiting" data-ttl="${pairTtl}">
     <h1>تأیید ورود</h1><p>${delivered ? "درخواست به تلگرام گوشی ارسال شد. اگر عدد زیر با پیام ربات یکی است، «تأیید ورود» را بزنید." : "ارسال خودکار تأیید نشد. با گوشی کد QR را اسکن و عدد را در ربات تطبیق دهید."}</p>
     <strong dir="ltr">${code}</strong>
+    <div class="pair-wait">
+    <div class="pair-loader" aria-hidden="true">
+    <svg class="pair-spinner" viewBox="0 0 48 48" width="48" height="48"><circle class="pair-track" cx="24" cy="24" r="20" fill="none" stroke-width="4"/><circle class="pair-arc" cx="24" cy="24" r="20" fill="none" stroke-width="4" stroke-linecap="round"/></svg>
+    <svg class="pair-icon pair-icon-ok" viewBox="0 0 48 48" width="48" height="48"><circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="4" opacity=".25"/><path d="M15 24.5l6.2 6.2L33.5 18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg class="pair-icon pair-icon-err" viewBox="0 0 48 48" width="48" height="48"><circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="4" opacity=".25"/><path d="M17.5 17.5l13 13M30.5 17.5l-13 13" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg>
+    </div>
+    <p id="pair-status" role="status" aria-live="polite">منتظر تأیید در تلگرام… پس از تأیید به‌صورت خودکار وارد پنل می‌شوید.</p>
+    <span id="pair-timer" class="pair-timer">اعتبار درخواست: <bdi id="pair-countdown" dir="ltr">${initialTimer}</bdi></span>
+    </div>
     <details${delivered ? "" : " open"}><summary>اگر پیام نیامد: ورود با QR</summary>
     <img src="${qr.createDataURL(4, 16)}" alt="کد QR برای بازکردن درخواست در تلگرام">
     <a href="${link}" target="_blank" rel="noopener noreferrer">باز کردن همان درخواست در ربات</a></details>
-    <p id="pair-status" aria-live="polite">منتظر تأیید در تلگرام… این درخواست ۵ دقیقه اعتبار دارد.</p>
-    <a href="${root}">بازگشت و شروع دوباره</a>
+    <a class="pair-back" href="${root}">بازگشت و شروع دوباره</a>
     <noscript>برای دریافت تأیید ورود، جاوااسکریپت مرورگر باید فعال باشد.</noscript>
     </main><script type="module" src="/portal.js"></script></body></html>`);
 }

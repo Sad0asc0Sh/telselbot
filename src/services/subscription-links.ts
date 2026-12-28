@@ -1,4 +1,44 @@
-import { query, rows, run, type Env, type Link } from "../core";
+import {
+  one,
+  Problem,
+  query,
+  rows,
+  run,
+  type Env,
+  type Link,
+  type Target,
+} from "../core";
+
+const clientAlphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+
+export async function newClientName(
+  e: Env,
+  target: Pick<Target, "kind" | "panel_id">,
+) {
+  // DNS activation uses the name to identify an existing client.
+  if (target.kind === "dn3-ui")
+    return "u" + crypto.randomUUID().replaceAll("-", "").slice(0, 22);
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const name = Array.from(
+      crypto.getRandomValues(new Uint8Array(5)),
+      (byte) => clientAlphabet[byte % clientAlphabet.length],
+    ).join("");
+    const taken = await one(
+      e,
+      `SELECT 1 FROM subscription_links WHERE panel_id=? AND external_client_id=?
+       UNION ALL
+       SELECT 1 FROM subscription_links WHERE panel_id=? AND status='processing' AND client_name=?
+       LIMIT 1`,
+      target.panel_id,
+      name,
+      target.panel_id,
+      name,
+    );
+    if (!taken) return name;
+  }
+  throw new Problem("conflict", 409);
+}
 
 export const links = (e: Env, id: string, includeDeleted = false) =>
   rows<Link>(

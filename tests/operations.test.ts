@@ -6,6 +6,7 @@ import { adjust, getOrder, place } from "../src/financial";
 import { checkout, receipt } from "../src/payments";
 import { finalizePaidOrder, links, service } from "../src/payments/fulfill";
 import { activate, expireIpLeases } from "../src/services/dns";
+import { newClientName } from "../src/services/subscription-links";
 import { pollQuotas } from "../src/services/quota";
 import { fields, saveSettings, settings } from "../src/config/settings-schema";
 import { scheduled } from "../src/services/cron";
@@ -131,6 +132,20 @@ it("resumes after a failed reset without adding quota or extending pending DNS t
   expect(await required(e, "SELECT balance FROM users")).toEqual({
     balance: 300,
   });
+});
+it("skips a short client name already used on the same 3X-UI panel", async () => {
+  const { e } = await store();
+  const order = await checkout(e, 1, { method: "wallet", plan: 1, key: "new" });
+  const link = (await links(e, order.id)).find((l) => l.kind === "3x-ui")!;
+  await run(
+    e,
+    "UPDATE subscription_links SET client_name='aaaaa', external_client_id='aaaaa' WHERE id=?",
+    link.id,
+  );
+  vi.spyOn(crypto, "getRandomValues")
+    .mockReturnValueOnce(new Uint8Array(5))
+    .mockReturnValueOnce(new Uint8Array(5).fill(1));
+  expect(await newClientName(e, link)).toBe("bbbbb");
 });
 it("recovers a partially created multi-inbound client by stable subId", async () => {
   const { api, calls } = panels();
@@ -891,6 +906,7 @@ it("edits live subscriptions across inbounds, DNS groups, expiry, Single↔Bundl
     ],
   }, "web");
   expect((await service(e, o.id)).quota_bytes).toBe(40 * GiB);
+  expect(mock.vpn().email).toMatch(/^[a-z0-9]{5}$/);
   expect(mock.clients[0]).toMatchObject({
     groups: [5],
     all_groups: false,

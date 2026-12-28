@@ -335,6 +335,10 @@ it("pairs a Windows browser to its Telegram owner without accepting the display 
     expect(r.status).toBe(200);
     const html = await r.text();
     expect(html).toContain("data:image/gif");
+    expect(html).toContain('data-state="waiting"');
+    expect(html).toContain('class="pair-spinner"');
+    expect(html).toContain('id="pair-status"');
+    expect(html).toContain('id="pair-countdown"');
     return {
       challenge: html.match(/data-challenge="([A-Za-z0-9_-]+)"/)![1],
       proof: html.match(/data-browser-secret="([A-Za-z0-9_-]+)"/)![1],

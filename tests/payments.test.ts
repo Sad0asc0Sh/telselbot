@@ -20,6 +20,14 @@ it("purchases a bundle, defers DNS until activation, then renews once", async ()
     "active",
   ]);
   expect(calls.map((x) => x.path)).toEqual(["/clients/add"]);
+  const { email, subId } = vpn();
+  expect(email).toMatch(/^[a-z0-9]{5}$/);
+  expect(subId).toMatch(/^[a-f0-9]{24}$/);
+  expect((await links(e, o.id))[1]).toMatchObject({
+    client_name: email,
+    external_client_id: email,
+    sub_id: subId,
+  });
   const renewed = await checkout(e, 1, {
     subscription: o.id,
     method: "wallet",
@@ -27,6 +35,7 @@ it("purchases a bundle, defers DNS until activation, then renews once", async ()
     key: "ren",
   });
   expect(renewed.status).toBe("fulfilled");
+  expect(vpn().email).toBe(email);
   await finalizePaidOrder(e, renewed.id);
   expect((await links(e, o.id))[0].duration_days).toBe(60);
   expect(
