@@ -221,6 +221,16 @@ const text: Record<string, [string, string]> = {
   volume: ["حجم به گیگابایت", "Volume in GB"],
   duration: ["مدت به روز", "Duration in days"],
   firstUse: ["شروع با اولین اتصال", "Start on first use"],
+  userLimit: ["تعداد کاربر", "User limit"],
+  hwidHint: [
+    "برای اتصال، لینک ساب را در برنامه‌ای که HWID می‌فرستد وارد کنید. صاحب اشتراک باید دستگاه را در تلگرام تأیید کند. سپس ساب را دوباره به‌روزرسانی کنید.",
+    "Import the link into an app that sends HWID. After the owner approves this device in Telegram, refresh the subscription.",
+  ],
+  userLimitHint: [
+    "صفر رفتار قبلی را حفظ می‌کند. عدد مثبت سقف مرورگرهای پنل و دستگاه‌های VPN را جداگانه تعیین می‌کند. ورود جدید نیاز به تأیید تلگرام دارد. سقف IP روی هر پنل VPN جداست و پشتیبانی از HWID و Fail2ban لازم است. تغییر برای خریدهای جدید است.",
+    "Zero keeps legacy access. A positive number separately caps portal browsers and VPN devices. New access requires Telegram approval. IP limits apply per VPN panel and require HWID support and Fail2ban. Changes apply to new purchases.",
+  ],
+  ipLimitUnavailable: ["پشتیبانی از محدودیت IP و HWID را در 3x-ui و وضعیت Fail2ban را روی سرور بررسی کنید.", "Check IP and HWID limit support in 3x-ui and the server’s Fail2ban status."],
   speed: ["سرعت پس از سقف (Mbps)", "After-quota speed (Mbps)"],
   reset: ["دوره بازنشانی", "Usage reset"],
   never: ["هرگز", "Never"],

@@ -9,6 +9,7 @@ import m5 from "../migrations/0005_portal_pairings.sql";
 import m6 from "../migrations/0006_portal_pairing_subscription_index.sql";
 import m7 from "../migrations/0007_dns_edge_verified.sql";
 import m8 from "../migrations/0008_plan_soft_delete.sql";
+import m9 from "../migrations/0009_user_limits.sql";
 
 const ready = new WeakSet<D1Database>();
 async function initialize(e: Env) {
@@ -22,6 +23,7 @@ async function initialize(e: Env) {
     ["0006_portal_pairing_subscription_index.sql", m6],
     ["0007_dns_edge_verified.sql", m7],
     ["0008_plan_soft_delete.sql", m8],
+    ["0009_user_limits.sql", m9],
   ]);
   ready.add(e.DB);
 }

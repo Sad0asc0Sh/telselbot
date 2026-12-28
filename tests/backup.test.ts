@@ -82,6 +82,10 @@ it("restores a pre-migration snapshot and assigns one quota to a legacy bundle",
     }));
     const accessIndex = doc.tables.indexOf("portal_access");
     for (const key of ["tables", "schema", "data"] as const) doc[key].splice(accessIndex, 1);
+    const devicesIndex = doc.tables.indexOf("subscription_devices");
+    for (const key of ["tables", "schema", "data"] as const) doc[key].splice(devicesIndex, 1);
+    removeColumns("plans", 1);
+    removeColumns("subscriptions", 1);
     removeColumns("orders", 1);
     await restoreFixture();
     expect(await required(e, "SELECT archived_at FROM orders WHERE id=?", order.id)).toEqual({ archived_at: null });

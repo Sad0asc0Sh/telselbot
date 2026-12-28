@@ -321,12 +321,14 @@ it.skipIf(!existsSync(browserPath))(
       await p.locator("aside").getByText("Plans", { exact: true }).click();
       await p.getByText("Add", { exact: true }).click();
       await p.fill("dialog [name=name]", "New bundle");
+      await p.fill("dialog [name=user_limit]", "2");
       await p.check("dialog [name=panel1]");
       await p.check("dialog [name=ids1]");
       await p.check("dialog [name=panel2]");
       await p.locator("dialog [name=ids2]").first().check();
       await p.locator("dialog button[type=submit]").click();
       await p.getByText("New bundle").waitFor();
+      expect(await e.DB.prepare("SELECT user_limit FROM plans WHERE name='New bundle'").first()).toEqual({ user_limit: 2 });
 
       // Delete the newly created unused plan from UI and verify removal from DB.
       const newPlanCard = p.locator(".grid .card").filter({ hasText: "New bundle" });

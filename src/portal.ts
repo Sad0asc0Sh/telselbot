@@ -43,8 +43,9 @@ import { metered } from "./services/quota";
 import { origin } from "./auth";
 import { toJalali } from "./utils/jalali";
 import {
-  aliasAccess, legacyPortalRedirect, portalAccessPost, portalLoginView, portalSession, shortAlias,
+  aliasAccess, legacyPortalRedirect, portalAccessPost, portalLoginView, portalSession, shortAlias, shortPortal,
 } from "./services/portal-access";
+import { authorizeDevice } from "./services/device-access";
 import { PORTAL_LOGO_DATA_URL, PORTAL_MARK_DATA_URL } from "./portal-assets";
 
 import { resolveBotUsername } from "./telegram/api";
@@ -379,6 +380,7 @@ interface Part extends Stats {
 }
 
 interface ClientSubHeaders {
+  limited?: boolean;
   hwid?: string;
   deviceOs?: string;
   verOs?: string;
@@ -488,13 +490,14 @@ async function upstream(
         "x-hwid-max-devices-reached",
       ].some((h) => r.headers.get(h)?.toLowerCase() === "true");
       if (hwidRejected) hwidBlocked = true;
-      if (!r.ok && hwidRejected) {
+      if (hwidRejected) {
         lastReason = "hwid-rejected";
         break;
       }
       const type = r.headers.get("content-type") || "text/plain; charset=utf-8";
       if (!r.ok) {
         lastReason = "http-" + r.status;
+        if (clientHeaders?.limited && [401,403,429].includes(r.status)) break;
         continue;
       }
       if (/html/i.test(type)) {
@@ -531,7 +534,7 @@ async function upstream(
         : await fallbackStats();
       return { ...stats, raw, type };
     }
-    if (!hwidBlocked) {
+    if (!hwidBlocked && !clientHeaders?.limited) {
       let uris: string[] = [];
       try {
         uris = await p.getSubLinks(l.sub_id);
@@ -576,13 +579,13 @@ async function upstream(
 
 export async function fetchSubscriptionConfigs(e: Env, sid: string) {
   const items = await links(e, sid);
-  const sub = await required<Pick<Subscription, "quota_bytes">>(
+  const sub = await required<Pick<Subscription, "quota_bytes" | "user_limit">>(
     e,
-    "SELECT quota_bytes FROM subscriptions WHERE id=?",
+    "SELECT quota_bytes,user_limit FROM subscriptions WHERE id=?",
     sid,
   );
   const pooled = sub.quota_bytes !== null;
-  const vpn = items.filter((l) => l.kind === "3x-ui" && l.status === "active" && l.sub_id);
+  const vpn = sub.user_limit ? [] : items.filter((l) => l.kind === "3x-ui" && l.status === "active" && l.sub_id);
   const dns = items.filter((l) => l.kind === "dn3-ui" && l.status !== "deleted");
   const [vpnParts, dnsParts] = await Promise.all([
     Promise.allSettled(
@@ -674,7 +677,7 @@ export async function dnsIp(c: C) {
     token = c.req.param("token")!;
   const alias = shortAlias(token);
   const managed = alias ? await aliasAccess(e, token) : null;
-  const session = managed ? await portalSession(c, managed) : null;
+  const session = managed ? await portalSession(c, managed, edge?.ip || c.req.header("CF-Connecting-IP") || "") : null;
   check(alias ? managed && session : !(await legacyPortalRedirect(e, token)), "auth", 403);
   check(
     c.req.header("Content-Type")?.includes("application/json") &&
@@ -683,6 +686,7 @@ export async function dnsIp(c: C) {
     403,
   );
   const [sub, s] = await Promise.all([subByToken(e, managed?.sub_token || token), settings(e, true)]);
+  check(!sub.user_limit || session, "auth", 403);
   const body = await c.req.json<{
     link_id: number;
     ip?: string;
@@ -794,6 +798,7 @@ function makeCompactQrSvg(value: string) {
 }
 
 function renderPortalPage(opts: {
+  userLimit?: number;
   lang: Awaited<ReturnType<typeof locale>>;
   s: Settings;
   ua: string;
@@ -1280,7 +1285,7 @@ function renderPortalPage(opts: {
         <span>${esc(t.greeting)}</span>
         <span class="username-text">${esc(subName)}</span>
       </div>
-      <small class="brand-sub">${title}</small>
+      <small class="brand-sub">${title}${opts.userLimit ? " · " + esc(t.userLimit) + " " + fmt(opts.userLimit) : ""}</small>
     </div>
   </div>
   <div class="header-icons">
@@ -1404,6 +1409,7 @@ function renderPortalPage(opts: {
       ${supportButton("promo-btn")}
     </div>
   </section>
+  ${opts.userLimit && hasVpn ? `<p class="ip-hint-box">${I.warn}<span>${esc(t.hwidHint)}</span></p>` : ""}
   <section class="actions-grid">
     ${
       subTrial
@@ -1554,9 +1560,21 @@ export async function portal(c: C) {
     ua = c.req.header("user-agent") || "";
   const alias = shortAlias(token);
   const managed = alias ? await aliasAccess(e, token) : null;
-  const session = managed ? await portalSession(c, managed, { refresh: true }) : null;
+  const ip = edge?.ip || c.req.header("CF-Connecting-IP") || "";
+  let session: string | null = null;
+  if (managed) {
+    try {
+      session = await portalSession(c, managed, ip, { refresh: true });
+    } catch (err) {
+      if (!(err instanceof Problem) || err.code !== "deviceIpBusy") throw err;
+      c.header("Retry-After", String(err.retryAfter));
+      return c.text(managed.lang === "fa"
+        ? `این نشست از شبکهٔ دیگری استفاده شده است. اگر شبکه را عوض کرده‌اید، ${err.retryAfter} ثانیه دیگر دوباره تلاش کنید.`
+        : `This session was used on another network. Retry in ${err.retryAfter} seconds if you changed networks.`, 429);
+    }
+  }
   if (alias && !session)
-    return portalLoginView(c, token);
+    return portalLoginView(c, token, false, !!managed?.user_limit);
   const page = alias || (
     c.req.query("raw") !== "1" &&
     browser(ua, c.req.header("accept") || "", c.req.query("view"))
@@ -1565,6 +1583,11 @@ export async function portal(c: C) {
   if (page && legacy) return c.redirect("/s/" + legacy.alias, 303);
   const subToken = managed?.sub_token || token;
   const [sub, s] = await Promise.all([subByToken(e, subToken), settings(e)]);
+  if (sub.user_limit && page && !session) {
+    const access = await shortPortal(e, sub.id);
+    check(access, "auth", 403);
+    return c.redirect(new URL(access.url).pathname, 303);
+  }
   const { raw: url, page: legacyUrl } = subscriptionUrls(e, subToken);
   const portalUrl = legacy ? new URL("/s/" + legacy.alias, legacyUrl).href : legacyUrl;
   const [bot, items, lang] = await Promise.all([
@@ -1579,7 +1602,8 @@ export async function portal(c: C) {
   const renew = renewDraft?.url || "";
   const { t } = lang;
   const pooled = sub.quota_bytes !== null;
-  const vpn = items.filter((l) => l.kind === "3x-ui" && l.status === "active");
+  const vpn = items.filter((l) => l.kind === "3x-ui" && l.status === "active" &&
+    (!sub.user_limit || page || l.expires_at <= 0 || l.expires_at > Date.now()));
   const dns = items.filter(
     (l) => l.kind === "dn3-ui" && l.status !== "deleted",
   );
@@ -1591,18 +1615,35 @@ export async function portal(c: C) {
   };
   const clientHeaders: ClientSubHeaders | undefined = !page
     ? {
+        limited: !!sub.user_limit,
         hwid: sanitizeClientHeader("x-hwid"),
         deviceOs: sanitizeClientHeader("x-device-os"),
         verOs: sanitizeClientHeader("x-ver-os"),
         deviceModel: sanitizeClientHeader("x-device-model"),
       }
     : undefined;
+  if (sub.user_limit && clientHeaders) {
+    check(sub.status === "active" && vpn.length, "expired", 410);
+    await authorizeDevice(e, sub, c.req.header("x-hwid"), ip,
+      [clientHeaders.deviceOs, clientHeaders.deviceModel].filter(Boolean).join(" ") || ua);
+  }
   const rawBundledVpn = !page && vpn.length > 0;
   const [vp, dnsResults] = await Promise.all([
     Promise.allSettled(
       vpn.map(async (l) => {
+        if (sub.user_limit && page) {
+          const stats = await usage(e, l);
+          return { l, stats, part: { ...stats, raw: "", type: "text/plain" } };
+        }
         const p = await provider(e, l.panel_id);
         check(p.kind === "3x-ui");
+        if (sub.user_limit) {
+          check(l.external_client_id && l.sub_id, "upstream", 502);
+          await Promise.all([
+            p.requireIpLimit(),
+            p.verifyLimits(l.external_client_id, l.sub_id, sub.user_limit),
+          ]);
+        }
         const [part, tr] = await Promise.all([
           upstream(
             e,
@@ -1709,6 +1750,7 @@ export async function portal(c: C) {
           items.map((l) => ({ l, stats: measured.get(l.id) })),
         );
   if (!page) {
+    if (sub.user_limit) check(parts.length === vpn.length, "upstream", 502);
     check(!vpn.length || parts.length, "upstream", 502);
     check(parts.length || records.length || !dnsResults.length, "upstream", 502);
     check(parts.length || records.length, "expired", 410);
@@ -1741,6 +1783,7 @@ export async function portal(c: C) {
       s: edge ? { ...s, manual_ip: "false" } : s,
       ua,
       subName: sub.name,
+      userLimit: sub.user_limit,
       subStatus: sub.status,
       subTrial: sub.trial,
       url,

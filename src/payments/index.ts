@@ -17,6 +17,7 @@ import { settings, on, type Settings } from "../config/settings-schema";
 import { getOrder, orderByKey, place, settle, type Order } from "../financial";
 import { finalizePaidOrder, service, type Snapshot } from "./fulfill";
 import { httpGateway } from "./gateway";
+import { provider } from "../providers";
 import { btn, escHtml, send } from "../telegram/api";
 import { locale } from "../i18n";
 import { formatCardNumber } from "../utils/jalali";
@@ -67,6 +68,7 @@ export async function checkout(
     discount: string | null = null;
   let kind: Order["kind"] = "topup";
   if (sid || input.plan || method === "trial") {
+    let existingLimit: number | undefined;
     check(on(s, "buy_enabled") || admin || method === "trial", "disabled");
     if (sid) {
       const sub = await service(e, sid);
@@ -78,6 +80,7 @@ export async function checkout(
       );
       check(!sub.trial, "trialNoRenew", 409);
       planId = sub.plan_id;
+      existingLimit = sub.user_limit;
       kind = "renew";
     } else {
       planId = integer(input.plan);
@@ -136,6 +139,15 @@ export async function checkout(
           targets.every((t) => t.enabled),
         "setup",
       );
+    }
+    if (existingLimit !== undefined) plan.user_limit = existingLimit;
+    if (plan.user_limit) {
+      for (const target of targets) {
+        if (target.kind !== "3x-ui") continue;
+        const vpn = await provider(e, target.panel_id);
+        check(vpn.kind === "3x-ui");
+        await vpn.requireIpLimit();
+      }
     }
     snapshot = JSON.stringify({ plan, targets, mode });
     amount = admin || plan.trial ? 0 : plan.price;

@@ -98,7 +98,7 @@ export async function getAdminSubscription(e: Env, sid: string) {
   }>(
     e,
     `SELECT s.id, s.order_id, s.telegram_id, u.name AS user_name, s.plan_id,
-            p.name AS plan_name, s.status, s.sub_token, s.created_at, s.quota_bytes,
+            p.name AS plan_name, s.status, s.sub_token, s.created_at, s.quota_bytes, s.user_limit,
             (p.trial=1 OR o.kind='trial') AS trial,
             (p.enabled AND c.enabled AND p.deleted_at IS NULL AND c.deleted_at IS NULL) AS renewable,
             pa.alias AS portal_alias
@@ -833,6 +833,7 @@ export async function updateSubscription(
         const pooledFinite = willBeBundled && nextQuotaBytes! > 0;
         await p.createClient({
           email: clientName,
+          userLimit: sub.user_limit,
           days: newDur,
           gb: pooledFinite ? 1 / GiB : volumeGb,
           enabled: !pooledFinite,

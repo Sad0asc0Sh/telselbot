@@ -33,6 +33,7 @@ const tables = [
   "transactions",
   "subscriptions",
   "portal_access",
+  "subscription_devices",
   "subscription_links",
   "order_steps",
   "tickets",
@@ -43,6 +44,13 @@ const tables = [
   "events",
 ];
 const portalDurableColumns = ["subscription_id", "alias", "password_salt", "password_hash"];
+function snapshotTables(names: string[]) {
+  const known = [tables, tables.filter(t => t !== "subscription_devices")];
+  const match = [...known, ...known.map(list => list.filter(t => t !== "portal_access"))]
+    .find(list => JSON.stringify(list) === JSON.stringify(names));
+  check(match);
+  return match;
+}
 const addedColumns: Record<string, number> = {
   panels: 1,
   subscriptions: 2,
@@ -73,7 +81,7 @@ export async function snapshot(e: Env) {
     tables.map((t, i) =>
       query(
         e,
-        `WITH records AS (SELECT json_array(${schema[i].map((c) => '"' + c + '"').join(",")}) AS item FROM "${t}")
+        `WITH records AS (SELECT json_array(${schema[i].map((c) => '"' + c + '"').join(",")}) AS item FROM "${t}"${t === "subscription_devices" ? " WHERE approved_at IS NOT NULL" : ""})
  SELECT CASE WHEN (SELECT SUM(length(CAST(item AS BLOB))+1) FROM records)>=${TABLE_LIMIT - 2}
  THEN NULL ELSE (SELECT json_group_array(json(item)) FROM records) END AS data`,
       ),
@@ -103,7 +111,10 @@ function matchSnapshotSchema(
   savedTables: string[],
   docSchema: string[][],
 ) {
-  const expectedSchema = savedTables.map((t) => schema[tables.indexOf(t)]);
+  const expectedSchema = savedTables.map((t) => {
+    const cols = schema[tables.indexOf(t)];
+    return savedTables.includes("subscription_devices") ? cols : cols.filter(c => c !== "user_limit");
+  });
   const omit = (base: string[][], colsByTable: Record<string, string[]>) =>
     base.map((cols, i) => {
       const drop = colsByTable[savedTables[i]];
@@ -161,10 +172,7 @@ export async function restore(e: Env, file: string, mapping?: string) {
     throw new Problem("invalid");
   }
   const schema = await columns(e);
-  const previousTables = tables.filter((t) => t !== "portal_access");
-  const tableNames = JSON.stringify(doc.tables);
-  check(tableNames === JSON.stringify(tables) || tableNames === JSON.stringify(previousTables));
-  const savedTables = tableNames === JSON.stringify(tables) ? tables : previousTables;
+  const savedTables = snapshotTables(doc.tables);
   const matched = matchSnapshotSchema(schema, savedTables, doc.schema);
   check(
     doc.version === 1 &&
@@ -285,14 +293,7 @@ export async function inspectSnapshot(
     throw new Problem("invalid");
   }
   const schema = await columns(e);
-  const previousTables = tables.filter((t) => t !== "portal_access");
-  const tableNames = JSON.stringify(doc.tables);
-  check(
-    tableNames === JSON.stringify(tables) ||
-      tableNames === JSON.stringify(previousTables),
-  );
-  const savedTables =
-    tableNames === JSON.stringify(tables) ? tables : previousTables;
+  const savedTables = snapshotTables(doc.tables);
   const matched = matchSnapshotSchema(schema, savedTables, doc.schema);
   check(
     doc.version === 1 && matched && doc.data.length === savedTables.length,

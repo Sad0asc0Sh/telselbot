@@ -6,6 +6,7 @@ import { place, adjust, settle, type Draft } from "../src/financial";
 import { snapshot, restore } from "../src/services/backup";
 import { messages, ticket } from "../src/services/tickets";
 import { adminWrite } from "../src/services/admin";
+import { decideDevice } from "../src/services/device-access";
 it("uses Wrangler D1 for contention, rollback, callback replay and atomic restore", async () => {
   const proxy = await getPlatformProxy({
     persist: false,
@@ -64,6 +65,16 @@ it("uses Wrangler D1 for contention, rollback, callback replay and atomic restor
     expect(await required(e, "SELECT balance FROM users")).toEqual({
       balance: 100,
     });
+    await run(e, "INSERT INTO categories(name) VALUES('VPN')");
+    await run(e, "INSERT INTO plans(category_id,name,price,duration_days,volume_gb,user_limit) VALUES(1,'Solo',60,1,1,1)");
+    await run(e, `INSERT INTO subscriptions(id,order_id,telegram_id,plan_id,sub_token,status,created_at,user_limit)
+      SELECT 'solo',id,100,1,'test','active',0,1 FROM orders WHERE kind='buy'`);
+    const attempts = ["a".repeat(24), "b".repeat(24)];
+    for (const id of attempts)
+      await run(e, `INSERT INTO subscription_devices(subscription_id,hwid_hash,challenge,expires_at,ip_hash,ip_until)
+        VALUES('solo',?,?,?,'network',0)`, id, id, Date.now()+60_000);
+    const approvals = await Promise.all(attempts.map(id => decideDevice(e, id, 100, true)));
+    expect(approvals.filter(Boolean)).toHaveLength(1);
     const t = await ticket(e, 100, 0, "hello");
     expect((await messages(e, t.id, 100))[0].body).toBe("hello");
     const discount = { code: "SAVE", percent: 20, max_uses: 3 };

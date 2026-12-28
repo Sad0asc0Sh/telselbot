@@ -40,6 +40,7 @@ export interface Panel {
   enabled: number;
 }
 export interface Plan {
+  user_limit: number;
   id: number;
   name: string;
   price: number;
@@ -79,6 +80,7 @@ export interface Link extends Target {
   ip_edge_verified?: number;
 }
 export interface Subscription {
+  user_limit: number;
   id: string;
   telegram_id: number;
   plan_id: number;

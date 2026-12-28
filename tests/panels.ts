@@ -109,6 +109,8 @@ export function panels(opts?: {
         result: path.endsWith("/getMe") ? { username: "samplebot" } : {},
       });
     if (url.host === "vpn.example") {
+      if (path === "/server/fail2banStatus")
+        return Response.json({ success: true, obj: { usable: true } });
       if (path === "/clients/add") {
         vpn = body.client;
         vpnInbounds = Array.isArray(body.inboundIds) ? [...body.inboundIds] : [2, 3];

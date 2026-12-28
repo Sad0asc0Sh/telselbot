@@ -10,6 +10,7 @@ import {
   run,
   type Env,
 } from "../core";
+import { leaseMs } from "./device-access";
 
 const idPattern = /^[A-Za-z0-9_-]{24}$/;
 const secretPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -22,7 +23,7 @@ const displayCode = () => {
 const hash = async (e: Env, id: string, secret: string) =>
   hex(await hmac(e.ENCRYPTION_KEY, "portal:pair:" + id + ":" + secret));
 
-export async function startPair(e: Env, id: string) {
+export async function startPair(e: Env, id: string, limit = 0) {
   const now = Date.now();
   if (
     await one(
@@ -33,7 +34,7 @@ export async function startPair(e: Env, id: string) {
     )
   )
     return null;
-  await rate(e, "portal:pair-start:" + id, 6, 1800);
+  await rate(e, "portal:pair-start:" + id, Math.max(6, limit * 2), 1800);
   const challenge = random(18),
     browserSecret = random(32);
   const prior = await one<{ display_code: string }>(
@@ -67,13 +68,29 @@ const ownedSubscription = `EXISTS (
     AND s.status NOT IN ('deleted','processing')
 )`;
 
+const capacity = `EXISTS (
+  SELECT 1 FROM subscriptions s WHERE s.id=portal_pairings.subscription_id
+    AND (s.user_limit=0 OR s.user_limit>(
+      SELECT COUNT(*) FROM portal_sessions ps WHERE ps.subscription_id=s.id AND ps.expires_at>?
+    ))
+)`;
+
 export async function inspectPair(e: Env, challenge: string, uid: number) {
   check(idPattern.test(challenge), "missing", 404);
-  return one<{ display_code: string }>(
+  return one<{
+    display_code: string;
+    user_limit: number;
+    used: number;
+    alias: string;
+  }>(
     e,
-    `SELECT display_code FROM portal_pairings
-     WHERE id=? AND expires_at>? AND approved_at IS NULL AND redeemed_by IS NULL
+    `SELECT display_code,s.user_limit,a.alias,
+       (SELECT COUNT(*) FROM portal_sessions ps WHERE ps.subscription_id=s.id AND ps.expires_at>?) AS used
+     FROM portal_pairings JOIN subscriptions s ON s.id=portal_pairings.subscription_id
+     JOIN portal_access a ON a.subscription_id=s.id
+     WHERE portal_pairings.id=? AND expires_at>? AND approved_at IS NULL AND redeemed_by IS NULL
        AND ${ownedSubscription}`,
+    Date.now(),
     challenge,
     Date.now(),
     uid,
@@ -88,16 +105,17 @@ export async function approvePair(e: Env, challenge: string, uid: number) {
       e,
       `UPDATE portal_pairings SET approved_at=?
     WHERE id=? AND expires_at>? AND approved_at IS NULL AND redeemed_by IS NULL
-      AND ${ownedSubscription}`,
+      AND ${ownedSubscription} AND ${capacity}`,
       now,
       challenge,
       now,
       uid,
+      now,
     ),
     query(
       e,
       `UPDATE portal_access SET session_hash=NULL, session_until=0
-    WHERE subscription_id=(
+    WHERE subscription_id IN (SELECT id FROM subscriptions WHERE user_limit=0) AND subscription_id=(
       SELECT subscription_id FROM portal_pairings
       WHERE id=? AND approved_at=? AND redeemed_by IS NULL
         AND ${ownedSubscription}
@@ -132,6 +150,8 @@ export async function redeemPair(
   secret: string,
   session: string,
   sessionUntil: number,
+  browserExpiry: number,
+  network: string,
 ): Promise<"invalid" | "pending" | "ok"> {
   if (!idPattern.test(challenge) || !secretPattern.test(secret))
     return "invalid";
@@ -149,20 +169,24 @@ export async function redeemPair(
   if (!record || !equal(record.browser_hash, await hash(e, challenge, secret)))
     return "invalid";
   if (record.approved_at === null) return "pending";
-  const [consumed, loggedIn] = await e.DB.batch([
+  const now = Date.now();
+  const [consumed, loggedIn, added] = await e.DB.batch([
     query(
       e,
       `UPDATE portal_pairings SET redeemed_by=? WHERE id=? AND subscription_id=?
-      AND browser_hash=? AND expires_at>? AND approved_at IS NOT NULL AND redeemed_by IS NULL`,
+      AND browser_hash=? AND expires_at>? AND approved_at IS NOT NULL AND redeemed_by IS NULL
+      AND ${capacity}`,
       session,
       challenge,
       id,
       record.browser_hash,
-      Date.now(),
+      now,
+      now,
     ),
     query(
       e,
       `UPDATE portal_access SET session_hash=?, session_until=? WHERE subscription_id=?
+      AND subscription_id IN (SELECT id FROM subscriptions WHERE user_limit=0)
       AND EXISTS(SELECT 1 FROM portal_pairings WHERE id=? AND subscription_id=? AND redeemed_by=?)`,
       session,
       sessionUntil,
@@ -171,8 +195,22 @@ export async function redeemPair(
       id,
       session,
     ),
+    query(
+      e,
+      `INSERT INTO portal_sessions(subscription_id,session_hash,expires_at,ip_hash,ip_until)
+      SELECT s.id,?,?,?,? FROM subscriptions s JOIN portal_pairings pp ON pp.subscription_id=s.id
+      WHERE s.id=? AND s.user_limit>0 AND pp.id=? AND pp.redeemed_by=?`,
+      session,
+      browserExpiry,
+      network,
+      now + leaseMs,
+      id,
+      challenge,
+      session,
+    ),
   ]);
-  return consumed.meta.changes === 1 && loggedIn.meta.changes === 1
+  return consumed.meta.changes === 1 &&
+    (loggedIn.meta.changes === 1 || added.meta.changes === 1)
     ? "ok"
     : "invalid";
 }

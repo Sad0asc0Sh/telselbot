@@ -19,7 +19,7 @@ import { toJalali } from "../utils/jalali";
 import { refreshStatus } from "./dns";
 import { metered, meterUpdate } from "./quota";
 import { sendBackup } from "./backup";
-import { expirePortalSession, shortPortal } from "./portal-access";
+import { expirePortalSessions, shortPortal } from "./portal-access";
 import { cancelPendingCard, getOrder, settle } from "../financial";
 import { finalizePaidOrder, notifyOrder } from "../payments/fulfill";
 async function saveCursor(e: Env, key: string, value: object) {
@@ -194,7 +194,7 @@ async function lifetime(e: Env, s: Settings, now: number) {
             l.id,
           ),
           refreshStatus(e, l.subscription_id),
-          expirePortalSession(e, l.subscription_id),
+          ...expirePortalSessions(e, l.subscription_id),
         ]);
       } finally {
         await run(
@@ -449,6 +449,8 @@ export async function scheduled(e: Env, now: number) {
     now,
   );
   await run(e, "DELETE FROM portal_pairings WHERE id IN (SELECT id FROM portal_pairings WHERE expires_at<=? ORDER BY expires_at LIMIT 200)", now);
+  await run(e, "DELETE FROM portal_sessions WHERE rowid IN (SELECT rowid FROM portal_sessions WHERE expires_at<=? ORDER BY expires_at LIMIT 200)", now);
+  await run(e, "DELETE FROM subscription_devices WHERE challenge IN (SELECT challenge FROM subscription_devices WHERE approved_at IS NULL AND expires_at<=? ORDER BY expires_at LIMIT 200)", now);
   const s = await settings(e);
   if (await backups(e, s, now)) return;
   const job = Math.floor(now / 300000) % 4;

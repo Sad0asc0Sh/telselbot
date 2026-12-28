@@ -85,6 +85,9 @@ export async function revokeServiceAccess(
     await e.DB.batch([
       ...updates,
       query(e, "UPDATE subscriptions SET sub_token=? WHERE id=?", token, sid),
+      query(e, "DELETE FROM subscription_devices WHERE subscription_id=?", sid),
+      query(e, "DELETE FROM portal_sessions WHERE subscription_id=?", sid),
+      query(e, "DELETE FROM portal_pairings WHERE subscription_id=?", sid),
       query(
         e,
         "UPDATE portal_access SET session_hash=NULL,session_until=0 WHERE subscription_id=?",

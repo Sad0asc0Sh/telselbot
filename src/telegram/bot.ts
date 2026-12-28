@@ -11,6 +11,7 @@ import {
   one,
   Problem,
   putKV,
+  query,
   required,
   rows,
   run,
@@ -59,6 +60,7 @@ import { fetchSubscriptionConfigs, sharedUsage, usage } from "../portal";
 import { metered } from "../services/quota";
 import { portalPasswordEnabled, shortPortal } from "../services/portal-access";
 import { approvePair, cancelPair, inspectPair } from "../services/portal-pair";
+import { accessWarning, decideDevice } from "../services/device-access";
 import { GiB } from "../providers/threexui";
 import { GB, ipAddress } from "../providers/dn3ui";
 import {
@@ -806,6 +808,15 @@ async function handle(
       hasVpn &&
       sub.status === "active" &&
       (manage || on(s, "svc_show_cut_access"));
+    if (sub.user_limit) {
+      const counts = await required<{ browsers: number; devices: number }>(e,
+        `SELECT (SELECT COUNT(*) FROM portal_sessions WHERE subscription_id=? AND expires_at>?) browsers,
+          (SELECT COUNT(*) FROM subscription_devices WHERE subscription_id=? AND approved_at IS NOT NULL) devices`,
+        sid, Date.now(), sid);
+      lines.push(`👥 ${isFa ? "مرورگرهای پنل" : "Browsers"} ${counts.browsers}/${sub.user_limit}` +
+        (hasVpn ? ` · VPN ${counts.devices}/${sub.user_limit}` : ""));
+      if (hasVpn) lines.push(escHtml(t.hwidHint));
+    }
     const body = [
       ...(banner ? [banner, ""] : []),
       `${statusDot(sub.status)} <b>${escHtml(plan?.name || t.services)}</b>`,
@@ -827,10 +838,10 @@ async function handle(
         : [btn("🔍 " + t.inquiry, "inq:" + sid)],
       [
         btn("♻️ " + t.refresh, "svcref:" + sid),
-        ...(hasVpn || hasDns
+        ...((hasVpn && !sub.user_limit) || hasDns
           ? [
               btn(
-                "📋 " + (hasVpn ? t.individualConfigs : t.dnsEndpointsShort),
+                "📋 " + (hasVpn && !sub.user_limit ? t.individualConfigs : t.dnsEndpointsShort),
                 "svclinks:" + sid,
               ),
             ]
@@ -851,6 +862,9 @@ async function handle(
       controlRow.push(btn("🚫 " + t.cutAccess, "svccut:" + sid));
     }
     if (controlRow.length) buttons.push(controlRow);
+    if (sub.user_limit && !manage) buttons.push([
+      btn(isFa ? "خروج همه مرورگرها" : "Sign out all browsers", "signout:" + sid),
+    ]);
     buttons.push([
       btn("📜 " + t.serviceHistory, "svchist:" + sid),
       ...(!manage
@@ -1451,12 +1465,12 @@ async function handle(
         : `${p.price.toLocaleString(u.lang)} ${t.toman}`;
       if (split)
         return [
-          btn(`✅ ${p.name}`, cbTarget),
+          btn(`✅ ${p.name}${p.user_limit ? " · 👥 " + p.user_limit : ""}`, cbTarget),
           btn(`💰 ${priceLabel}`, cbTarget, "primary"),
         ];
       return [
         btn(
-          `${p.trial ? "🧪" : "✅"} ${p.name} - ${priceLabel}`,
+          `${p.trial ? "🧪" : "✅"} ${p.name}${p.user_limit ? " · 👥 " + p.user_limit : ""} - ${priceLabel}`,
           cbTarget,
         ),
       ];
@@ -1491,6 +1505,7 @@ async function handle(
       `📦 <b>${escHtml(p.name)}</b>`,
       DIV,
       `📡 ${escHtml(t.serviceType)}: <b>${escHtml(formatPlanKinds(p.kinds))}</b>`,
+      ...(p.user_limit ? [`👥 ${escHtml(t.userLimit)}: <b>${p.user_limit}</b> · ${isFa ? "با تأیید تلگرام" : "Telegram approval"}`] : []),
       `💰 ${escHtml(t.priceLabel)}: <b>${p.price.toLocaleString(u.lang)} ${escHtml(t.toman)}</b>`,
       `📶 ${escHtml(t.volumeLabel)}: <b>${escHtml(formatVolume(p.volume_gb, t))}</b>  |  ⏳ ${escHtml(t.durationLabel)}: <b>${escHtml(formatDuration(p.duration_days, t))}</b>`,
       ...(p.start_on_first_use ? [`⚡ ${escHtml(t.firstUse)}`] : []),
@@ -1723,13 +1738,40 @@ async function handle(
     );
   }
 
+  if (cb && (action === "signout" || action === "signoutOK")) {
+    const sub = await service(e, a);
+    check(sub.telegram_id === uid && sub.user_limit, "auth", 403);
+    if (action === "signout") return say(
+      isFa ? "همه مرورگرها از پنل خارج شوند؟ دستگاه‌های VPN همچنان فعال می‌مانند." :
+        "Sign all browsers out of the portal? VPN devices will remain active.",
+      [[btn(isFa ? "تأیید خروج" : "Confirm sign-out", "signoutOK:" + a, "danger")]],
+      { inline: true, nav: backTo("service:" + a) });
+    await e.DB.batch([
+      query(e, "DELETE FROM portal_sessions WHERE subscription_id=?", a),
+      query(e, "DELETE FROM portal_pairings WHERE subscription_id=?", a),
+    ]);
+    return renderServiceCard(a, isFa ? "همه مرورگرها خارج شدند." : "All browsers signed out.");
+  }
+  if (cb && (action === "deviceOK" || action === "deviceNo")) {
+    const accept = action === "deviceOK";
+    if (!await decideDevice(e, a, uid, accept))
+      return say(isFa ? "درخواست نامعتبر یا منقضی است یا ظرفیت پر شده است." : "Request unavailable, expired or full.");
+    return say(accept
+      ? isFa ? "✅ دستگاه تأیید شد. اکنون ساب را در برنامه دوباره به‌روزرسانی کنید." : "Device approved. Refresh the subscription in the app."
+      : isFa ? "درخواست دستگاه رد شد." : "Device declined.");
+  }
   if (action === "pairInfo" || action === "pairOK" || action === "pairNo") {
-    check(portalPasswordEnabled(e), "missing", 404);
+    const pair = await inspectPair(e, a, uid);
+    if (pair) check(portalPasswordEnabled(e) || pair.user_limit, "missing", 404);
     if (action === "pairInfo") {
-      const pair = await inspectPair(e, a, uid);
       if (pair)
         return say(
-          isFa
+          pair.user_limit ? [
+            accessWarning(isFa, pair.used, pair.user_limit, false),
+            `<code>${pair.alias}</code> · <code>${pair.display_code}</code>`,
+            isFa ? "فقط اگر درخواست را می‌شناسید و عدد روی مرورگر یکی است، تأیید کنید." :
+              "Approve only if you recognize this request and the browser code matches.",
+          ].join("\n") : isFa
             ? `کد روی مرورگر: <code>${pair.display_code}</code>\nفقط اگر خودتان همین حالا در مرورگر درخواست دادید و کد یکی است، ورود را تأیید کنید.\nبا تأیید، دسترسی این دستگاه تا پایان اشتراک فعال می‌ماند و دسترسی دستگاه قبلی باطل می‌شود.`
             : `Browser code: <code>${pair.display_code}</code>\nApprove only if you started this login and the code matches.\nApproving keeps this device signed in until the subscription ends and revokes any previous device.`,
           [
@@ -1746,7 +1788,10 @@ async function handle(
         );
     } else if (action === "pairNo" && cb && (await cancelPair(e, a, uid))) {
       return say(isFa ? "درخواست ورود رد شد." : "Sign-in declined.");
-    } else if (action === "pairOK" && cb && (await approvePair(e, a, uid))) {
+    } else if (action === "pairOK" && cb && pair && (await approvePair(e, a, uid))) {
+      if (pair.user_limit) return say(isFa
+        ? "✅ ورود به پنل تأیید شد. به مرورگر برگردید. دسترسی VPN نیاز به تأیید جداگانه دارد."
+        : "Portal sign-in approved. Return to the browser. VPN access requires separate approval.");
       return say(
         isFa
           ? "ورود تأیید شد. به مرورگر برگردید. دسترسی دستگاه قبلی (در صورت وجود) باطل شد."
@@ -1865,7 +1910,8 @@ async function handle(
     if (action === "svccut") {
       check(!sub.trial && (manage || on(s, "svc_show_cut_access")), "disabled");
       return say(
-        `🚫 <b>${escHtml(t.cutAccess)}</b>\n${DIV}\n⚠️ ${escHtml(t.cutAccessConfirm)}`,
+        `🚫 <b>${escHtml(t.cutAccess)}</b>\n${DIV}\n⚠️ ${escHtml(t.cutAccessConfirm)}` +
+          (sub.user_limit ? (isFa ? "\nهمهٔ دستگاه‌ها و مرورگرها باید دوباره تأیید شوند." : "\nAll devices and browsers will need approval again.") : ""),
         [[btn("⚠️ " + t.cutAccess, "svccutok:" + a, "danger")]],
         { inline: true, nav: backTo("service:" + a) },
       );

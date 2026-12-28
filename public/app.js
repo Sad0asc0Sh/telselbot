@@ -925,6 +925,7 @@ async function adminBody() {
                     ${x.trial ? `<span class="chip trial">${label("testPlan")}</span>` : ""}
                     <span class="chip">${x.volume_gb || "∞"} GB</span>
                     <span class="chip">${x.duration_days || "∞"} ${label("days")}</span>
+                    <span class="chip">${label("userLimit")} · ${x.user_limit || "∞"}</span>
                     <span class="chip">${targets.length} ${label("panel")}</span>
                     ${x.active_subs ? `<span class="chip">${x.active_subs} ${label("activeSubs")}</span>` : ""}
                   </div>
@@ -1258,6 +1259,7 @@ async function openSubscriptionManager(sid) {
     : empty("nothing");
 
   const quickActionsHtml = `<div class="actions" style="margin-bottom:14px">
+    ${sub.user_limit ? `<span class="chip">${label("userLimit")} · ${sub.user_limit}</span>` : ""}
     ${link("viewPortal", sub.portal_path)}
     ${hasVpn ? `<button type="button" class="soft btn-sm" data-copy-text="${esc(sub.raw_url)}">${icon("copy")}${label("copySubLink")}</button>` : ""}
     ${
@@ -1661,7 +1663,9 @@ async function editor(k, x) {
       input("price", "price", x.price ?? 0, "number", true, 'min="0"') +
       input("duration_days", "duration", x.duration_days ?? 30, "number", true, 'min="0"') +
       input("volume_gb", "volume", x.volume_gb ?? 10, "number", true, 'min="0" step="any"') +
-      "</div><div class='fields'>" +
+      input("user_limit", "userLimit", x.user_limit ?? 0, "number", true, 'min="0" max="2147483647" step="1"') +
+      '</div><p class="field-hint">' + label("userLimitHint") +
+      "</p><div class='fields'>" +
       input("start_on_first_use", "firstUse", x.start_on_first_use, "checkbox") +
       input("trial", "testPlan", x.trial, "checkbox") +
       "</div>";
@@ -2273,7 +2277,7 @@ async function miniBody() {
                 const kinds = JSON.parse(p.kinds || "[]");
                 return `<section class="ma-card">
                   <div class="line"><strong>${esc(p.name)}</strong><div class="actions">${kinds.includes("3x-ui") ? '<span class="chip vpn">VPN</span>' : ""}${kinds.includes("dn3-ui") ? '<span class="chip dns">DNS</span>' : ""}</div></div>
-                  <div class="actions" style="margin:10px 0"><span class="chip">${p.volume_gb || "∞"} GB</span><span class="chip">${p.duration_days || "∞"} ${label("days")}</span>${p.start_on_first_use ? `<span class="chip trial">${label("firstUse")}</span>` : ""}</div>
+                  <div class="actions" style="margin:10px 0"><span class="chip">${p.volume_gb || "∞"} GB</span><span class="chip">${p.duration_days || "∞"} ${label("days")}</span>${p.user_limit ? `<span class="chip">${label("userLimit")} · ${p.user_limit}</span>` : ""}${p.start_on_first_use ? `<span class="chip trial">${label("firstUse")}</span>` : ""}</div>
                   <div class="line"><b style="font-size:16px">${money(p.price)}</b>${btn("buy", () => paymentForm({ plan: p.id }, p), "ma-btn-grad btn-sm")}</div>
                 </section>`;
               })
@@ -2304,7 +2308,7 @@ async function miniBody() {
             .map(
               (p) => `<section class="ma-card">
                 <strong>${esc(p.name)}</strong>
-                <div class="actions" style="margin:10px 0"><span class="chip">${p.volume_gb || "∞"} GB</span><span class="chip">${p.duration_days || "∞"} ${label("days")}</span><span class="chip trial">${label("free")}</span></div>
+                <div class="actions" style="margin:10px 0"><span class="chip">${p.volume_gb || "∞"} GB</span><span class="chip">${p.duration_days || "∞"} ${label("days")}</span>${p.user_limit ? `<span class="chip">${label("userLimit")} · ${p.user_limit}</span>` : ""}<span class="chip trial">${label("free")}</span></div>
                 ${btn("trial", () => paymentForm({ plan: p.id }, p), "ma-btn-grad")}
               </section>`,
             )
@@ -2367,6 +2371,8 @@ async function miniBody() {
       }, "soft btn-sm", "back")}</div>
       <div class="ma-card">
         <div class="line"><h2 style="font-size:18px;font-weight:850">${esc(detail.name)}</h2>${status(detail.status)}</div>
+        ${detail.user_limit ? `<span class="chip">${label("userLimit")} · ${detail.user_limit}</span>` : ""}
+        ${detail.user_limit && detail.links.some(l => l.kind === "3x-ui") ? `<p class="field-hint">${label("hwidHint")}</p>` : ""}
         <div class="link-box">${esc(detail.url)}</div>
         <div class="actions">
           <button type="button" class="soft btn-sm" data-copy-text="${esc(detail.url)}">${icon("copy")}${label("copy")}</button>

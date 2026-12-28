@@ -27,7 +27,7 @@ import { checkout, review } from "../payments";
 import { saveSettings, settings, schema } from "../config/settings-schema";
 import { dict, languages, updateLanguage } from "../i18n";
 import { setMenuButton } from "../telegram/api";
-import { expirePortalSession } from "./portal-access";
+import { expirePortalSessions } from "./portal-access";
 import {
   getAdminSubscription,
   resetServiceUsage,
@@ -92,7 +92,7 @@ function decimals(x: unknown) {
   check(Number.isFinite(n) && n >= 0 && n <= 1e6);
   return n;
 }
-async function target(e: Env, x: Data) {
+async function target(e: Env, x: Data, limit: number) {
   const id = integer(x.panel_id),
     p = await required<Panel>(
       e,
@@ -113,6 +113,11 @@ async function target(e: Env, x: Data) {
   );
   const mode = String(x.reset_mode || "never");
   check(["never", "day", "week", "month"].includes(mode));
+  if (limit && p.kind === "3x-ui") {
+    const vpn = await provider(e, id);
+    check(vpn.kind === "3x-ui");
+    await vpn.requireIpLimit();
+  }
   return [
     id,
     JSON.stringify(p.kind === "3x-ui" ? ids : []),
@@ -123,16 +128,14 @@ async function target(e: Env, x: Data) {
 }
 export async function savePlan(e: Env, d: Data) {
   check(Array.isArray(d.targets) && d.targets.length && d.targets.length <= 3);
-  const targets = await Promise.all(d.targets.map((x) => target(e, x)));
+  const id = d.id ? integer(d.id) : null;
+  const prior = id ? await required<{ user_limit: number }>(
+    e, "SELECT user_limit FROM plans WHERE id=? AND deleted_at IS NULL", id,
+  ) : null;
+  const limit = d.user_limit === undefined ? prior?.user_limit ?? 0 : integer(d.user_limit, 0, 2147483647);
+  const targets = await Promise.all(d.targets.map((x) => target(e, x, limit)));
   check(new Set(targets.map((t) => t[0])).size === targets.length);
   check(targets.reduce((n, t) => n + JSON.parse(String(t[1])).length, 0) <= 8);
-  const id = d.id ? integer(d.id) : null;
-  if (id)
-    await required(
-      e,
-      "SELECT id FROM plans WHERE id=? AND deleted_at IS NULL",
-      id,
-    );
   const categoryId = integer(d.category_id);
   await required(
     e,
@@ -162,8 +165,8 @@ export async function savePlan(e: Env, d: Data) {
   }
   const q = query(
     e,
-    `INSERT INTO plans(id,category_id,name,price,duration_days,volume_gb,start_on_first_use,trial,enabled) VALUES(?,?,?,?,?,?,?,?,?)
- ON CONFLICT(id) DO UPDATE SET category_id=excluded.category_id,name=excluded.name,price=excluded.price,duration_days=excluded.duration_days,volume_gb=excluded.volume_gb,start_on_first_use=excluded.start_on_first_use,trial=excluded.trial,enabled=excluded.enabled RETURNING id`,
+    `INSERT INTO plans(id,category_id,name,price,duration_days,volume_gb,start_on_first_use,trial,enabled,user_limit) VALUES(?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(id) DO UPDATE SET category_id=excluded.category_id,name=excluded.name,price=excluded.price,duration_days=excluded.duration_days,volume_gb=excluded.volume_gb,start_on_first_use=excluded.start_on_first_use,trial=excluded.trial,enabled=excluded.enabled,user_limit=excluded.user_limit RETURNING id`,
     id,
     categoryId,
     field(d.name),
@@ -173,6 +176,7 @@ export async function savePlan(e: Env, d: Data) {
     enabled(d.start_on_first_use),
     enabled(d.trial),
     enabled(d.enabled ?? true),
+    limit,
   );
   // D1 serializes the batch. For a new plan, MAX(id) is the just-inserted autoincrement key.
   const result = await e.DB.batch([
@@ -560,7 +564,7 @@ export async function removeService(e: Env, sid: string) {
     }
     await e.DB.batch([
       query(e, "UPDATE subscriptions SET status='deleted' WHERE id=?", sid),
-      expirePortalSession(e, sid),
+      ...expirePortalSessions(e, sid),
     ]);
   } finally {
     await run(

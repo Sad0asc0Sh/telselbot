@@ -17,6 +17,8 @@ export interface Inbound {
   settings?: string | { clients?: Client[] };
 }
 interface Client {
+  limitIp?: number;
+  limitHwid?: number;
   email: string;
   id: string | number;
   uuid?: string;
@@ -43,6 +45,7 @@ interface Result<T> {
   obj: T;
 }
 type Create = {
+  userLimit?: number;
   email: string;
   days: number;
   gb: number;
@@ -85,6 +88,15 @@ export class ThreeXUI
   async testConnection() {
     return Array.isArray(await this.listInbounds());
   }
+  async requireIpLimit() {
+    const status = await this.api<{ usable: boolean }>("/server/fail2banStatus").catch(() => null);
+    check(status?.usable === true, "ipLimitUnavailable", 503);
+  }
+  async verifyLimits(email: string, subId: string, limit: number) {
+    const client = await this.getClient(email);
+    check(client.subId === subId && client.limitIp === limit && client.limitHwid === limit,
+      "ipLimitUnavailable", 503);
+  }
   async createClient(p: Create) {
     check(
       p.inboundIds.length &&
@@ -92,6 +104,7 @@ export class ThreeXUI
         p.days >= 0 &&
         p.gb >= 0,
     );
+    if (p.userLimit) await this.requireIpLimit();
     const id = crypto.randomUUID(),
       subId = p.subId || random(16);
     const expiryTime =
@@ -105,13 +118,15 @@ export class ThreeXUI
       subId,
       expiryTime,
       totalGB: Math.round(p.gb * GiB),
-      limitIp: 0,
+      limitIp: p.userLimit ?? 0,
+      ...(p.userLimit ? { limitHwid: p.userLimit } : {}),
       tgId: 0,
     };
     await this.api("/clients/add", "POST", {
       inboundIds: p.inboundIds,
       client,
     });
+    if (p.userLimit) await this.verifyLimits(p.email, subId, p.userLimit);
     return { client, url: this.subscriptionUrl(subId) };
   }
   async getSubLinks(subId: string) {
@@ -237,11 +252,12 @@ export class ThreeXUI
       ...change,
     });
   }
-  async applyRenewal(email: string, q: Quota) {
+  async applyRenewal(email: string, q: Quota, userLimit?: number) {
     await this.updateClient(email, {
       expiryTime: q.expiresAt,
       totalGB: q.bytes,
       enable: q.enabled ?? true,
+      ...(userLimit ? { limitIp: userLimit, limitHwid: userLimit } : {}),
       ...(q.pooled ? fixedQuota : {}),
     });
   }

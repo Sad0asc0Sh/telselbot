@@ -450,11 +450,14 @@ app.get("/api/miniapp/services/:id", async (c) => {
   return c.json({
     id: sub.id,
     name: plan.name,
+    user_limit: sub.user_limit,
     price: plan.price,
     status: sub.status,
     trial: !!sub.trial,
     renewable: !sub.trial && Boolean(plan.plan_active),
-    url: subscriptionUrls(e, sub.sub_token).raw,
+    url: sub.user_limit && !details.some(l => l.kind === "3x-ui")
+      ? subscriptionUrls(e, sub.sub_token).page
+      : subscriptionUrls(e, sub.sub_token).raw,
     portal_url: (sub.status !== "processing" && (await shortPortal(e, sub.id))?.url) || subscriptionUrls(e, sub.sub_token).page,
     shared,
     links: details,

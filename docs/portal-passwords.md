@@ -18,6 +18,14 @@ The previous password setup and recovery forms and handlers are retired. To sign
 
 Once approved, that device stays signed in without re-verification until the subscription ends (including across Smart DNS first-IP activation, start-on-first-use activation, and renewals; browser cookies use `SameSite=Lax` and refresh up to the remaining subscription duration or the 400-day browser cap). Only one device is authorized per subscription at a time: approving a new sign-in request from another device immediately revokes the previous device's session, while unapproved or declined requests leave the active device untouched. Existing VPN URLs are unchanged. The Worker build applies migration `0006_portal_pairing_subscription_index.sql` before deployment.
 
+## Plans with a positive user limit
+
+Migration `0009_user_limits.sql` enables per-subscription limits. The single-session replacement behavior above still applies to zero-limit plans. Limited plans require Telegram approval even when `PORTAL_PASSWORDS` is unset. Forward `X-HWID`, `X-Device-OS`, `X-Ver-OS` and `X-Device-Model` unchanged. The trusted ingress must overwrite client-supplied edge headers and provide the actual client IP. Disable caching on both subscription routes.
+
+Portal sessions and approved VPN HWIDs have separate counts because a browser cannot attest the VPN app's HWID. Session cookies and HWIDs each have a 90-second network lease. A lease covers HTTP requests only. The store uses subscription-scoped HMACs for device and network identifiers. Backups preserve approved device records and exclude pending challenges and browser sessions. Rotating VPN credentials clears both sets.
+
+For rollout, test a two-user subscription on three phones. Confirm that only the owner can approve each request, both approved phones can refresh, the third is refused, and a client missing HWID receives no credentials. Check real tunnel enforcement on the VPN server separately. The Fail2ban capability response alone does not demonstrate that a jail sees real client addresses or blocks extra connections.
+
 ## Static portal assets on the Iran reverse proxy
 
 The portal page embeds the default Clidns logo, brand mark/favicon, and subscription QR code inline so they still render if the Iran proxy only forwards `/s/*`. To keep direct asset URLs and individual config QR codes working as well, ensure the Iran HTTPS virtual host on 2096 proxies these static GET paths to the Worker (note that `/clivpn-logo.jpg` was renamed to `/clidns-logo.jpg`):

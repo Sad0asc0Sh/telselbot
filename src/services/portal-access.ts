@@ -3,6 +3,13 @@ import { getCookie, setCookie } from "hono/cookie";
 import qrcode from "qrcode-generator";
 import { settings } from "../config/settings-schema";
 import { pairTtl, redeemPair, startPair } from "./portal-pair";
+import {
+  accessWarning,
+  fullWarning,
+  leaseMs,
+  maskedIp,
+  networkHash,
+} from "./device-access";
 import { btn, resolveBotUsername, send } from "../telegram/api";
 import { telegramAction } from "../telegram/commands";
 import {
@@ -11,6 +18,7 @@ import {
   hex,
   hmac,
   one,
+  Problem,
   query,
   random,
   rate,
@@ -34,6 +42,8 @@ interface Access {
 }
 
 export interface PortalAccess extends Access {
+  user_limit: number;
+  used: number;
   sub_token: string;
   telegram_id: number;
   lang: string;
@@ -53,7 +63,15 @@ const digest = async (e: Env, purpose: string, value: string) =>
   hex(await hmac(e.ENCRYPTION_KEY, "portal:" + purpose + ":" + value));
 
 export async function shortPortal(e: Env, id: string) {
-  if (!portalPasswordEnabled(e)) return null;
+  if (
+    !portalPasswordEnabled(e) &&
+    !(await one(
+      e,
+      "SELECT 1 FROM subscriptions WHERE id=? AND user_limit>0",
+      id,
+    ))
+  )
+    return null;
   let a = await getById(e, id);
   for (let attempt = 0; !a && attempt < 3; attempt++) {
     await run(
@@ -74,7 +92,8 @@ export async function aliasAccess(e: Env, alias: string) {
   if (!shortAlias(alias)) return null;
   return one<PortalAccess>(
     e,
-    `SELECT a.*,s.sub_token,s.telegram_id,s.status AS sub_status,u.lang,
+    `SELECT a.*,s.sub_token,s.telegram_id,s.status AS sub_status,u.lang,s.user_limit,
+      (SELECT COUNT(*) FROM portal_sessions ps WHERE ps.subscription_id=s.id AND ps.expires_at>?) AS used,
       COALESCE((
         SELECT MAX(CASE
           WHEN (l.status IN ('active','pending_ip') AND l.expires_at=0)
@@ -91,11 +110,12 @@ export async function aliasAccess(e: Env, alias: string) {
       FROM portal_access a JOIN subscriptions s ON a.subscription_id=s.id
       JOIN users u ON u.telegram_id=s.telegram_id
       WHERE a.alias=? AND u.banned=0 AND s.status NOT IN ('deleted','processing')`,
+    Date.now(),
     alias,
   );
 }
 
-export const expirePortalSession = (e: Env, subscriptionId: string) =>
+export const expirePortalSessions = (e: Env, subscriptionId: string) => [
   query(
     e,
     `UPDATE portal_access SET session_hash=NULL, session_until=0
@@ -108,7 +128,29 @@ export const expirePortalSession = (e: Env, subscriptionId: string) =>
     subscriptionId,
     SUBSCRIPTION_SESSION,
     subscriptionId,
-  );
+  ),
+  query(
+    e,
+    `DELETE FROM portal_sessions WHERE subscription_id=? AND EXISTS(
+    SELECT 1 FROM subscriptions WHERE id=? AND status IN ('deleted','expired'))`,
+    subscriptionId,
+    subscriptionId,
+  ),
+  query(
+    e,
+    `DELETE FROM portal_pairings WHERE subscription_id=? AND EXISTS(
+    SELECT 1 FROM subscriptions WHERE id=? AND status IN ('deleted','expired'))`,
+    subscriptionId,
+    subscriptionId,
+  ),
+  query(
+    e,
+    `DELETE FROM subscription_devices WHERE subscription_id=? AND EXISTS(
+    SELECT 1 FROM subscriptions WHERE id=? AND (status='deleted' OR (status='expired' AND approved_at IS NULL)))`,
+    subscriptionId,
+    subscriptionId,
+  ),
+];
 
 function subscriptionActive(a: PortalAccess, now: number) {
   if (a.sub_status === "expired") return false;
@@ -116,7 +158,11 @@ function subscriptionActive(a: PortalAccess, now: number) {
   return a.sub_expires_at !== null && a.sub_expires_at > now;
 }
 
-function sessionCookieMaxAge(a: PortalAccess, sessionUntil: number, now: number) {
+function sessionCookieMaxAge(
+  a: PortalAccess,
+  sessionUntil: number,
+  now: number,
+) {
   if (sessionUntil === SUBSCRIPTION_SESSION) {
     if (a.sub_open_end) return MAX_COOKIE_SECONDS;
     if (a.sub_expires_at !== null && a.sub_expires_at > now) {
@@ -145,6 +191,7 @@ export async function legacyPortalRedirect(e: Env, token: string) {
 export async function portalSession(
   c: C,
   a: PortalAccess,
+  ip: string,
   options: { refresh?: boolean } = {},
 ) {
   const value = getCookie(c, cookie);
@@ -153,11 +200,48 @@ export async function portalSession(
     if (options.refresh) clearPortalSession(c, a.alias);
     return null;
   };
-  if (!tokenPattern.test(value) || !a.session_hash) return clear();
+  if (!tokenPattern.test(value)) return clear();
   const hash = await digest(c.env, "session", value);
-  if (!equal(hash, a.session_hash)) return clear();
   const now = Date.now();
   const active = subscriptionActive(a, now);
+  if (a.user_limit) {
+    const age = sessionCookieMaxAge(a, SUBSCRIPTION_SESSION, now);
+    if (!active || !age) return clear();
+    const network = await networkHash(c.env, a.subscription_id, ip);
+    const valid = await run(
+      c.env,
+      `UPDATE portal_sessions SET expires_at=?,ip_hash=?,ip_until=?
+        WHERE subscription_id=? AND session_hash=? AND expires_at>?
+          AND (ip_hash=? OR ip_until<=?)`,
+      now + age * 1000,
+      network,
+      now + leaseMs,
+      a.subscription_id,
+      hash,
+      now,
+      network,
+      now,
+    );
+    if (!valid) {
+      const activeSession = await one<{ ip_until: number }>(
+        c.env,
+        "SELECT ip_until FROM portal_sessions WHERE subscription_id=? AND session_hash=? AND expires_at>?",
+        a.subscription_id,
+        hash,
+        now,
+      );
+      if (activeSession)
+        throw new Problem(
+          "deviceIpBusy",
+          429,
+          Math.max(1, Math.ceil((activeSession.ip_until - now) / 1000)),
+        );
+      return clear();
+    }
+    if (options.refresh) setPortalSession(c, a.alias, value, age);
+    return hash;
+  }
+  if (!a.session_hash || !equal(hash, a.session_hash)) return clear();
   if (a.session_until === SUBSCRIPTION_SESSION) {
     if (!active) {
       await run(
@@ -202,10 +286,18 @@ export async function portalSession(
   return hash;
 }
 
-export async function portalLoginView(c: C, alias: string, failed = false) {
+export async function portalLoginView(
+  c: C,
+  alias: string,
+  failed = false,
+  limited = false,
+) {
   const root = path(alias); // Alias is constrained to the safe route alphabet.
   const s = await settings(c.env);
-  const services = telegramAction(await resolveBotUsername(c.env, s), "services");
+  const services = telegramAction(
+    await resolveBotUsername(c.env, s),
+    "services",
+  );
   const recovery = services?.url
     ? `<a href="${services.url}">سرویس‌های من در ربات</a> را باز کنید و در صورت نمایش دکمهٔ «شروع» روی آن بزنید.`
     : "در ربات فرمان <bdi>/services</bdi> را بفرستید.";
@@ -220,7 +312,7 @@ export async function portalLoginView(c: C, alias: string, failed = false) {
   <body><main><h1>پنل اشتراک</h1><p>کد اشتراک: <bdi>${alias}</bdi></p>
   ${failed ? '<p role="alert">این درخواست معتبر نیست. دوباره از آدرس پنل شروع کنید.</p>' : ""}
   ${
-    portalPasswordEnabled(c.env)
+    limited || portalPasswordEnabled(c.env)
       ? `<form data-pair-start action="${root}/access" method="post">
   <input type="hidden" name="mode" value="pair"><button type="submit">ورود با تأیید تلگرام</button>
   </form><p>درخواست به‌صورت خودکار به تلگرام صاحب اشتراک می‌آید. روی این دستگاه نیازی به تلگرام ندارید.</p>`
@@ -232,14 +324,20 @@ export async function portalLoginView(c: C, alias: string, failed = false) {
   );
 }
 
-async function pairView(
-  c: C,
-  a: Access & { telegram_id: number; lang: string },
-) {
+async function pairView(c: C, a: PortalAccess, ip: string) {
+  if (a.user_limit && a.used >= a.user_limit) {
+    await fullWarning(c.env, { ...a, id: a.subscription_id }, false);
+    return c.text(
+      a.lang === "fa"
+        ? "ظرفیت پنل پر است. ابتدا از یک مرورگر قبلی خارج شوید."
+        : "All portal slots are full. Sign out of an existing browser first.",
+      409,
+    );
+  }
   const s = await settings(c.env);
   const bot = await resolveBotUsername(c.env, s);
   check(bot, "setup", 503);
-  const pair = await startPair(c.env, a.subscription_id);
+  const pair = await startPair(c.env, a.subscription_id, a.user_limit);
   if (!pair)
     return c.html(
       `<!doctype html><html lang="fa" dir="rtl"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -249,12 +347,23 @@ async function pairView(
     );
   const { challenge, browserSecret, code } = pair;
   const fa = a.lang === "fa";
+  const platform = c.req
+    .header("user-agent")
+    ?.match(/Android|iPhone|iPad|Windows|Macintosh|Linux/i)?.[0];
   const delivered = await send(
     c.env,
     a.telegram_id,
-    fa
-      ? `درخواست ورود به پنل <code>${a.alias}</code>\nعدد روی مرورگر: <code>${code}</code>\nاگر خودتان درخواست دادید و عدد یکی است، تأیید کنید. در غیر این صورت «رد درخواست» را بزنید.\nبا تأیید، دسترسی این دستگاه تا پایان اشتراک فعال می‌ماند و دسترسی دستگاه قبلی باطل می‌شود.`
-      : `Portal <code>${a.alias}</code> sign-in request\nBrowser number: <code>${code}</code>\nApprove only if you started this request and the number matches. Otherwise decline.\nApproving keeps this device signed in until the subscription ends and revokes any previous device.`,
+    a.user_limit
+      ? [
+          accessWarning(fa, a.used, a.user_limit, false),
+          `<code>${a.alias}</code> · ${platform ? platform + " · " : ""}IP <code>${maskedIp(ip)}</code>`,
+          fa
+            ? `فقط اگر درخواست را می‌شناسید و عدد روی مرورگر <code>${code}</code> است، ورود را تأیید کنید. این تأیید فقط برای پنل است.`
+            : `Approve only if you recognize this request and the browser shows <code>${code}</code>. This grants portal access only.`,
+        ].join("\n")
+      : fa
+        ? `درخواست ورود به پنل <code>${a.alias}</code>\nعدد روی مرورگر: <code>${code}</code>\nاگر خودتان درخواست دادید و عدد یکی است، تأیید کنید. در غیر این صورت «رد درخواست» را بزنید.\nبا تأیید، دسترسی این دستگاه تا پایان اشتراک فعال می‌ماند و دسترسی دستگاه قبلی باطل می‌شود.`
+        : `Portal <code>${a.alias}</code> sign-in request\nBrowser number: <code>${code}</code>\nApprove only if you started this request and the number matches. Otherwise decline.\nApproving keeps this device signed in until the subscription ends and revokes any previous device.`,
     [
       [
         btn(
@@ -383,7 +492,10 @@ export async function portalAccessPost(
   const body = new URLSearchParams(raw);
   const mode = body.get("mode");
   check(
-    mode === "pair" || mode === "pair-poll" || mode === "logout" || mode === "telegram",
+    mode === "pair" ||
+      mode === "pair-poll" ||
+      mode === "logout" ||
+      mode === "telegram",
     "invalid",
     400,
   );
@@ -393,13 +505,24 @@ export async function portalAccessPost(
   if (!a) return portalLoginView(c, alias, true);
   // Refresh old portal tabs without triggering any action on the owner's behalf.
   if (mode === "telegram") {
-    check(await portalSession(c, a), "auth", 403);
+    check(await portalSession(c, a, ip), "auth", 403);
     return c.redirect(path(alias), 303);
   }
   const now = Date.now();
   if (mode === "pair" || mode === "pair-poll") {
-    check(portalPasswordEnabled(e), "missing", 404);
-    if (mode === "pair") return pairView(c, a);
+    check(a.user_limit || portalPasswordEnabled(e), "missing", 404);
+    if (a.user_limit && !subscriptionActive(a, now))
+      return c.text(
+        a.lang === "fa"
+          ? "برای تمدید به ربات مراجعه کنید."
+          : "Renew in Telegram.",
+        410,
+      );
+    if (mode === "pair") {
+      if (a.user_limit && (await portalSession(c, a, ip)))
+        return c.redirect(path(alias), 303);
+      return pairView(c, a, ip);
+    }
     const session = random(32);
     const active = subscriptionActive(a, now);
     const sessionUntil = active
@@ -412,6 +535,8 @@ export async function portalAccessPost(
       body.get("proof") || "",
       await digest(e, "session", session),
       sessionUntil,
+      now + sessionCookieMaxAge(a, sessionUntil, now) * 1000,
+      a.user_limit ? await networkHash(e, a.subscription_id, ip) : "",
     );
     if (outcome === "pending") return c.json({ state: "pending" }, 202);
     if (outcome !== "ok") return c.json({ state: "expired" }, 410);
@@ -424,11 +549,13 @@ export async function portalAccessPost(
     return c.json({ state: "ready" });
   }
   if (mode === "logout") {
-    const hash = await portalSession(c, a);
+    const hash = await portalSession(c, a, ip);
     if (hash)
       await run(
         e,
-        "UPDATE portal_access SET session_hash=NULL, session_until=0 WHERE subscription_id=? AND session_hash=?",
+        a.user_limit
+          ? "DELETE FROM portal_sessions WHERE subscription_id=? AND session_hash=?"
+          : "UPDATE portal_access SET session_hash=NULL, session_until=0 WHERE subscription_id=? AND session_hash=?",
         a.subscription_id,
         hash,
       );
