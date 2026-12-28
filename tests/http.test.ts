@@ -1237,3 +1237,249 @@ it("renders flagged multi-DNS cards in portal and raw output and keeps Kariz edg
   const feed = (await feedRes.json()) as { leases: { ip: string }[] };
   expect(feed.leases.map((x) => x.ip)).toEqual(["9.9.9.8"]);
 });
+
+it("retries with v2rayNG when upstream rejects an unfamiliar client UA, follows only same-origin HTTPS redirects, and falls back to getSubLinks", async () => {
+  const { req, path, mock } = await fixture();
+  const orig = mock.api.getMockImplementation()!;
+  const subUas: string[] = [];
+  mock.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "sub.example") {
+      const ua = new Headers(options?.headers).get("user-agent") || "";
+      subUas.push(ua);
+      if (ua === "ZedSecure/1.0") {
+        return new Response("<html>error</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      return new Response(btoa("vless://retry@example.org:443#ok"), {
+        headers: { "subscription-userinfo": "upload=1; download=2; total=100; expire=2000000000" },
+      });
+    }
+    return orig(input, options);
+  });
+  const res = await req(path + "?raw=1", { headers: { "User-Agent": "ZedSecure/1.0" } });
+  expect(res.status).toBe(200);
+  expect(atob(await res.text())).toContain("vless://retry@example.org:443#ok");
+  expect(subUas).toEqual(["ZedSecure/1.0", "v2rayNG"]);
+
+  // Same-origin HTTPS redirect succeeds (e.g. trailing slash redirect)
+  const e2 = env();
+  const m2 = panels();
+  await seed(e2, true);
+  await adjust(e2, 1, 1000, "seed");
+  const ord2 = await checkout(e2, 1, { plan: 1, method: "wallet", key: "redir" });
+  const p2 = "/s/" + (await service(e2, ord2.id)).sub_token;
+  const orig2 = m2.api.getMockImplementation()!;
+  m2.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "sub.example" && !url.pathname.endsWith("/")) {
+      return new Response(null, {
+        status: 301,
+        headers: { Location: url.pathname + "/" },
+      });
+    }
+    if (url.host === "sub.example" && url.pathname.endsWith("/")) {
+      return new Response(btoa("vless://redir@example.org:443#hop"));
+    }
+    return orig2(input, options);
+  });
+  const redirRes = await http(e2).req(p2 + "?raw=1", { headers: { "User-Agent": "v2rayNG" } });
+  expect(redirRes.status).toBe(200);
+  expect(atob(await redirRes.text())).toContain("vless://redir@example.org:443#hop");
+
+  // Cross-origin redirect fails with 502 and does not leak to evil.example
+  const e3 = env();
+  const m3 = panels();
+  await seed(e3, true);
+  await adjust(e3, 1, 1000, "seed");
+  const ord3 = await checkout(e3, 1, { plan: 1, method: "wallet", key: "cross" });
+  const p3 = "/s/" + (await service(e3, ord3.id)).sub_token;
+  const orig3 = m3.api.getMockImplementation()!;
+  m3.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "sub.example") {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "https://evil.example/steal" },
+      });
+    }
+    return orig3(input, options);
+  });
+  const crossRes = await http(e3).req(p3 + "?raw=1", { headers: { "User-Agent": "v2rayNG" } });
+  expect(crossRes.status).toBe(502);
+  expect(m3.api.mock.calls.some(([u]) => String(u).includes("evil.example"))).toBe(false);
+
+  // Automatic fallback to /clients/subLinks/:subId when sub_base_url returns 500
+  const e4 = env();
+  const m4 = panels();
+  await seed(e4, true);
+  await run(e4, "UPDATE plans SET volume_gb=0.1 WHERE id=1");
+  await adjust(e4, 1, 1000, "seed");
+  const ord4 = await checkout(e4, 1, { plan: 1, method: "wallet", key: "fallback" });
+  const p4 = "/s/" + (await service(e4, ord4.id)).sub_token;
+  const orig4 = m4.api.getMockImplementation()!;
+  m4.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "sub.example") return new Response("fail", { status: 500 });
+    if (url.pathname.includes("/clients/subLinks/")) {
+      return Response.json({
+        success: true,
+        obj: ["vless://api-fallback@example.org:443#fb"],
+      });
+    }
+    return orig4(input, options);
+  });
+  const fbRes = await http(e4).req(p4 + "?raw=1", { headers: { "User-Agent": "v2rayNG" } });
+  expect(fbRes.status).toBe(200);
+  expect(atob(await fbRes.text())).toBe("vless://api-fallback@example.org:443#fb");
+  const ui = fbRes.headers.get("subscription-userinfo") || "";
+  expect(ui).toMatch(/^upload=\d+; download=\d+; total=\d+; expire=\d+$/);
+
+  // Network failure on sub_base_url breaks immediately (1 attempt) and falls back
+  // from 404 /clients/subLinks/:subId to verified /clients/links/:email
+  const e5 = env();
+  const m5 = panels();
+  await seed(e5, true);
+  await adjust(e5, 1, 1000, "seed");
+  const ord5 = await checkout(e5, 1, { plan: 1, method: "wallet", key: "net-err" });
+  const sub5 = await service(e5, ord5.id);
+  const p5 = "/s/" + sub5.sub_token;
+  const link5 = (await links(e5, ord5.id)).find((x) => x.kind === "3x-ui")!;
+  let netSubCalls = 0;
+  let clientLinksCalls = 0;
+  const orig5 = m5.api.getMockImplementation()!;
+  m5.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "sub.example") {
+      netSubCalls++;
+      throw new TypeError("network down");
+    }
+    if (url.pathname.includes("/clients/subLinks/")) {
+      return new Response(null, { status: 404 });
+    }
+    if (url.pathname.includes("/clients/get/")) {
+      return Response.json({
+        success: true,
+        obj: { client: { ...m5.vpn(), email: link5.client_name, subId: link5.sub_id }, inboundIds: [2, 3] },
+      });
+    }
+    if (url.pathname.includes("/clients/links/")) {
+      clientLinksCalls++;
+      return Response.json({
+        success: true,
+        obj: ["vless://client-links@example.org:443#old3xui"],
+      });
+    }
+    return orig5(input, options);
+  });
+  const netRes = await http(e5).req(p5 + "?raw=1", { headers: { "User-Agent": "Happ/2.0" } });
+  expect(netRes.status).toBe(200);
+  expect(atob(await netRes.text())).toBe("vless://client-links@example.org:443#old3xui");
+  expect(netSubCalls).toBe(1);
+  expect(clientLinksCalls).toBe(1);
+});
+
+it("forwards HWID headers without caching and never bypasses explicit HWID rejections", async () => {
+  const { req, path, mock } = await fixture();
+  const orig = mock.api.getMockImplementation()!;
+  let subCalls = 0;
+  let subLinksCalls = 0;
+  mock.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "sub.example") {
+      subCalls++;
+      const h = new Headers(options?.headers);
+      if (h.get("x-hwid") === "blocked-device") {
+        return new Response(null, {
+          status: 404,
+          headers: { "X-Hwid-Blocked": "true" },
+        });
+      }
+      if (h.get("x-hwid") === "allowed-device") {
+        expect(h.get("x-device-os")).toBe("Android");
+        expect(h.get("x-ver-os")).toBe("14");
+        expect(h.get("x-device-model")).toBe("Pixel");
+        return new Response(btoa("vless://hwid-ok@example.org:443#ok"));
+      }
+    }
+    if (url.pathname.includes("/clients/subLinks/")) {
+      subLinksCalls++;
+      return Response.json({
+        success: true,
+        obj: ["vless://must-not-leak@example.org:443#leak"],
+      });
+    }
+    return orig(input, options);
+  });
+  const okRes = await req(path + "?raw=1", {
+    headers: {
+      "User-Agent": "Happ/2.0",
+      "X-HWID": "allowed-device",
+      "X-Device-OS": "Android",
+      "X-Ver-OS": "14",
+      "X-Device-Model": "Pixel",
+    },
+  });
+  expect(okRes.status).toBe(200);
+  expect(atob(await okRes.text())).toContain("vless://hwid-ok");
+
+  // Second request with a blocked HWID must bypass cache and NOT fall back to subLinks
+  const blockedRes = await req(path + "?raw=1", {
+    headers: {
+      "User-Agent": "Happ/2.0",
+      "X-HWID": "blocked-device",
+    },
+  });
+  expect(blockedRes.status).toBe(502);
+  expect(subCalls).toBe(2);
+  expect(subLinksCalls).toBe(0);
+});
+
+it("skips dn3-ui metadata on bundled raw VPN imports, preserves YAML, detects modern VPN UAs, and normalizes dual-stack edge IPs", async () => {
+  const { e, req, path, mock } = await fixture();
+  const orig = mock.api.getMockImplementation()!;
+  const dnsPaths: string[] = [];
+  mock.api.mockImplementation(async (input: string, options?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.host === "dns.example") {
+      dnsPaths.push(url.pathname);
+      return new Response("down", { status: 503 });
+    }
+    if (url.host === "sub.example") {
+      const ua = new Headers(options?.headers).get("user-agent") || "";
+      if (/clash/i.test(ua)) {
+        return new Response("proxies: []\n", {
+          headers: { "Content-Type": "application/yaml; charset=utf-8" },
+        });
+      }
+      return new Response(btoa("vless://bundle@example.org:443#ok"));
+    }
+    return orig(input, options);
+  });
+  const clashRes = await req(path + "?raw=1", { headers: { "User-Agent": "Clash/1.0" } });
+  expect(clashRes.status).toBe(200);
+  expect(clashRes.headers.get("Content-Type")).toContain("application/yaml");
+  expect(await clashRes.text()).toContain("proxies:");
+  expect(dnsPaths.some((p) => p.endsWith("/settings") || p.endsWith("/groups"))).toBe(false);
+
+  // Client UA detection without ?raw=1
+  const { browser } = await import("../src/portal");
+  for (const ua of ["Happ", "ZedSecure/1.0", "V2Box/1.0", "FoXray/1.0", "Loon/3.0"]) {
+    expect(browser(ua, "text/html")).toBe(false);
+  }
+  expect(browser("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0", "text/html")).toBe(true);
+
+  // Dual-stack IPv4-mapped IPv6 X-Telsel-Client-IP normalization
+  e.PORTAL_EDGE_ORIGIN = "https://portal.example:2096";
+  e.PORTAL_EDGE_SECRET = "b".repeat(64);
+  const edgePage = await req(path + "?view=page", {
+    headers: {
+      "X-Telsel-Edge-Key": e.PORTAL_EDGE_SECRET,
+      "X-Telsel-Client-IP": "::ffff:192.0.2.31",
+    },
+  });
+  expect(edgePage.status).toBe(200);
+  expect(await edgePage.text()).toContain("192.0.2.31");
+});

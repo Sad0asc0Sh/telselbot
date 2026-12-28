@@ -6,8 +6,10 @@ import {
   Dn3UI,
   endpointEntries,
   endpoints,
+  ipAddress,
   publicDns,
 } from "../src/providers/dn3ui";
+import { parseUris } from "../src/portal";
 import { DAY, run, required } from "../src/core";
 import { activate } from "../src/services/dns";
 afterEach(() => {
@@ -482,5 +484,21 @@ it("supports dynamic multi-DNS entries with flags, labels, and Kariz mode alongs
       label: "هلند",
       addresses: { DNS: "9.9.9.9" },
     },
+  ]);
+});
+
+it("normalizes IPv4-mapped IPv6 addresses and parses vpn/masque/unpadded base64 URIs", () => {
+  expect(ipAddress("::ffff:198.51.100.7")).toBe("198.51.100.7");
+  expect(ipAddress(" ::FFFF:192.0.2.31 ")).toBe("192.0.2.31");
+  expect(() => ipAddress("::ffff:999.1.1.1")).toThrow("badIP");
+  expect(ipAddress("2001:0db8::0001")).toBe("2001:db8::1");
+
+  const payload = "vless://a@example.org:443#one\nvpn://amnezia-config\nmasque://m@example.org:443#two\nwg://k@example.org:51820#three";
+  const unpaddedMultiline = btoa(payload).replace(/=+$/, "").match(/.{1,16}/g)!.join("\n");
+  expect(parseUris(unpaddedMultiline)).toEqual([
+    "vless://a@example.org:443#one",
+    "vpn://amnezia-config",
+    "masque://m@example.org:443#two",
+    "wg://k@example.org:51820#three",
   ]);
 });

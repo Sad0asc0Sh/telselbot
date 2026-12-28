@@ -46,17 +46,37 @@ it("cancels a pending card order once and archives completed orders without chan
 
   const completed = await checkout(e, 1, { method: "wallet", plan: 1, key: "archive-wallet" });
   await expect(adminWrite(e, "order_cancel", { id: completed.id })).rejects.toThrow("busy");
-  await adminWrite(e, "order_archive", { id: completed.id });
-  expect(await adminRead(e, "orders", completed.id)).toEqual([]);
-  expect(await adminRead(e, "orders", completed.id, 0, true)).toEqual([
-    expect.objectContaining({ id: completed.id, archived_at: expect.any(Number), status: "fulfilled" }),
+  // Fulfilled (registered) orders can no longer be archived/deleted.
+  await expect(adminWrite(e, "order_archive", { id: completed.id })).rejects.toMatchObject({
+    code: "orderArchiveUnavailable",
+    status: 409,
+  });
+  expect(await adminRead(e, "orders", completed.id)).toEqual([
+    expect.objectContaining({ id: completed.id, archived_at: null, status: "fulfilled" }),
   ]);
   expect((await service(e, completed.id)).status).toBe("active");
   expect(await rows(e, "SELECT order_id FROM transactions WHERE order_id=?", completed.id)).toEqual([{ order_id: completed.id }]);
+
+  // Rejected orders can still be archived and restored.
+  await adminWrite(e, "order_archive", { id: pending.id });
+  expect(await adminRead(e, "orders", pending.id)).toEqual([]);
+  expect(await adminRead(e, "orders", pending.id, 0, true)).toEqual([
+    expect.objectContaining({ id: pending.id, archived_at: expect.any(Number), status: "rejected" }),
+  ]);
+  await adminWrite(e, "order_restore", { id: pending.id });
+  expect(await adminRead(e, "orders", pending.id, 0, true)).toEqual([]);
+  expect(await adminRead(e, "orders", pending.id)).toEqual([
+    expect.objectContaining({ id: pending.id, archived_at: null, status: "rejected" }),
+  ]);
+
+  // Previously archived fulfilled orders remain restorable from the Deleted tab.
+  await run(e, "UPDATE orders SET archived_at=? WHERE id=?", Date.now(), completed.id);
+  expect(await adminRead(e, "orders", completed.id, 0, true)).toEqual([
+    expect.objectContaining({ id: completed.id, archived_at: expect.any(Number), status: "fulfilled" }),
+  ]);
   await adminWrite(e, "order_restore", { id: completed.id });
-  expect(await adminRead(e, "orders", completed.id, 0, true)).toEqual([]);
   expect(await adminRead(e, "orders", completed.id)).toEqual([
-    expect.objectContaining({ id: completed.id, archived_at: null }),
+    expect.objectContaining({ id: completed.id, archived_at: null, status: "fulfilled" }),
   ]);
 });
 it("leaves a contended renewal paid until Cron can fulfill it without a second charge", async () => {

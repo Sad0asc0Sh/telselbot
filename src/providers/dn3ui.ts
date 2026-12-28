@@ -55,7 +55,9 @@ export const dnsDate = (end: number) => (end ? iso(end - 1) : "");
 // at or after the exact timestamp, which the Worker enforces separately.
 export const dnsPanelEnd = (end: number) => (end ? end + 14 * 3600000 : 0);
 export function ipAddress(value: string) {
-  const ip = value.trim();
+  let ip = value.trim();
+  const mapped = ip.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (mapped) ip = mapped[1];
   if (
     /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) &&
     ip.split(".").every((x) => String(+x) === x && +x <= 255)

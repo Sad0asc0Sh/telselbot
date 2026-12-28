@@ -37,6 +37,7 @@ import {
   type DnsEndpointView,
 } from "./providers/dn3ui";
 import { GiB, type ThreeXUI } from "./providers/threexui";
+import { missingRoute } from "./providers/types";
 import { activate, dnsLimitReached, ipHours } from "./services/dns";
 import { metered } from "./services/quota";
 import { origin } from "./auth";
@@ -62,7 +63,7 @@ const esc = (value: unknown) =>
 export function browser(ua: string, accept: string, view?: string) {
   if (view === "page" || view === "1") return true;
   return (
-    !/v2ray|xray|clash|mihomo|hiddify|sing-?box|happ\/|streisand|shadowrocket|nekobox|stash|okhttp|sub-?client|vpn/i.test(
+    !/v2ray|xray|clash|mihomo|hiddify|sing-?box|\bhapp\b|streisand|shadowrocket|nekobox|nekoray|stash|okhttp|sub-?client|vpn|zedsecure|v2box|foxray|karing|loon\/|surge\/|quantumult|\bincy\b|matsuri|exclave|mahsa|amnezia|fairvpn|wings-?x|dart\/|cfnetwork|go-http-client|curl|wget/i.test(
       ua,
     ) &&
     (/text\/html/i.test(accept) ||
@@ -74,9 +75,9 @@ export function parseUris(raw: string) {
   let text = raw.trim();
   if (!text.includes("://")) {
     try {
-      text = new TextDecoder().decode(
-        decode(text.replace(/-/g, "+").replace(/_/g, "/")),
-      );
+      const compact = text.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+      const padded = compact + "=".repeat((4 - (compact.length % 4)) % 4);
+      text = new TextDecoder().decode(decode(padded));
     } catch {
       return [];
     }
@@ -85,7 +86,7 @@ export function parseUris(raw: string) {
     .split(/\r?\n/)
     .map((v) => v.trim())
     .filter((v) =>
-      /^(vless|vmess|ss|ssr|trojan|hysteria2?|hy2|tuic|wireguard|socks|anytls):\/\/\S+/i.test(
+      /^(vless|vmess|ss|ssr|trojan|hysteria2?|hy2|tuic|wireguard|wg|vpn|masque|socks|anytls):\/\/\S+/i.test(
         v,
       ),
     )
@@ -366,7 +367,7 @@ export async function usage(e: Env, l: Link): Promise<Stats> {
   return {
     up: 0,
     down: 0,
-    total: l.volume_gb * GiB,
+    total: Math.round(l.volume_gb * GiB),
     expiry: l.expires_at,
     status: l.status,
   };
@@ -377,16 +378,60 @@ interface Part extends Stats {
   type: string;
 }
 
+interface ClientSubHeaders {
+  hwid?: string;
+  deviceOs?: string;
+  verOs?: string;
+  deviceModel?: string;
+}
+
+async function fetchSubscription(
+  initialUrl: string,
+  headers: Record<string, string>,
+): Promise<Response> {
+  const initialOrigin = new URL(initialUrl).origin;
+  let current = initialUrl;
+  for (let hop = 0; hop <= 2; hop++) {
+    const r = await fetch(current, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(4500),
+    });
+    if (r.status >= 300 && r.status < 400) {
+      const location = r.headers.get("location");
+      check(location && hop < 2, "upstream", 502);
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        throw new Problem("upstream", 502);
+      }
+      check(
+        next.protocol === "https:" && next.origin === initialOrigin,
+        "upstream",
+        502,
+      );
+      current = next.href;
+      continue;
+    }
+    return r;
+  }
+  throw new Problem("upstream", 502);
+}
+
 async function upstream(
   e: Env,
   l: Link,
   p: ThreeXUI,
   ua: string,
   pooled: boolean,
+  clientHeaders?: ClientSubHeaders,
 ): Promise<Part> {
   const profile =
     ua
-      .match(/clash|mihomo|sing-?box|hiddify|v2rayng|happ|streisand/i)?.[0]
+      .match(
+        /clash|mihomo|sing-?box|hiddify|v2rayng|v2rayn|happ|streisand|shadowrocket|loon|incy|nekobox|nekoray|stash|karing|v2box|zedsecure|foxray/i,
+      )?.[0]
       .toLowerCase() || "default";
   const key =
     "up:" +
@@ -402,19 +447,71 @@ async function upstream(
     ":" +
     profile +
     (pooled ? ":pool" : "");
-  const sealed = await cache(
-    e,
-    key,
-    async () => {
-      const r = await fetch(p.subscriptionUrl(l.sub_id!), {
-        headers: { "user-agent": ua.slice(0, 180) || "v2rayNG", accept: "*/*" },
-        redirect: "error",
-        signal: AbortSignal.timeout(7000),
-      });
+  const fallbackStats = async (): Promise<Stats> =>
+    pooled
+      ? vpnUsage(l, { up: 0, down: 0, total: 0, expiryTime: 0 })
+      : await usage(e, l).catch(() => ({
+          up: 0,
+          down: 0,
+          total: Math.round(l.volume_gb * GiB),
+          expiry: l.expires_at,
+          status: l.status,
+        }));
+  const load = async (): Promise<Part> => {
+    check(l.sub_id, "upstream", 502);
+    const baseHeaders: Record<string, string> = { accept: "*/*" };
+    if (clientHeaders?.hwid) baseHeaders["x-hwid"] = clientHeaders.hwid;
+    if (clientHeaders?.deviceOs) baseHeaders["x-device-os"] = clientHeaders.deviceOs;
+    if (clientHeaders?.verOs) baseHeaders["x-ver-os"] = clientHeaders.verOs;
+    if (clientHeaders?.deviceModel) baseHeaders["x-device-model"] = clientHeaders.deviceModel;
+    const primaryUa = ua.slice(0, 180) || "v2rayNG";
+    const attempts =
+      primaryUa.toLowerCase() === "v2rayng" ? [primaryUa] : [primaryUa, "v2rayNG"];
+    let hwidBlocked = false;
+    let lastReason = "unknown";
+    for (const attemptUa of attempts) {
+      let r: Response;
+      try {
+        r = await fetchSubscription(p.subscriptionUrl(l.sub_id), {
+          ...baseHeaders,
+          "user-agent": attemptUa,
+        });
+      } catch (err) {
+        lastReason = err instanceof Problem ? "redirect" : "fetch-error";
+        // Network/TLS/timeout/redirect failures affect the URL regardless of User-Agent.
+        break;
+      }
+      const hwidRejected = [
+        "x-hwid-blocked",
+        "x-hwid-not-supported",
+        "x-hwid-limit",
+        "x-hwid-max-devices-reached",
+      ].some((h) => r.headers.get(h)?.toLowerCase() === "true");
+      if (hwidRejected) hwidBlocked = true;
+      if (!r.ok && hwidRejected) {
+        lastReason = "hwid-rejected";
+        break;
+      }
       const type = r.headers.get("content-type") || "text/plain; charset=utf-8";
-      check(r.ok && !/html/i.test(type), "upstream", 502);
-      const raw = await bounded(r, 384000);
-      check(raw.trim() && !/^\s*</.test(raw), "upstream", 502);
+      if (!r.ok) {
+        lastReason = "http-" + r.status;
+        continue;
+      }
+      if (/html/i.test(type)) {
+        lastReason = "html";
+        continue;
+      }
+      let raw: string;
+      try {
+        raw = await bounded(r, 384000);
+      } catch {
+        lastReason = "body-error";
+        continue;
+      }
+      if (!raw.trim() || /^\s*</.test(raw)) {
+        lastReason = "empty";
+        continue;
+      }
       const h = Object.fromEntries(
         Array.from(
           (r.headers.get("subscription-userinfo") || "").matchAll(
@@ -427,15 +524,51 @@ async function upstream(
         ? {
             up: h.upload || 0,
             down: h.download || 0,
-            total: h.total ?? l.volume_gb * GiB,
+            total: h.total ?? Math.round(l.volume_gb * GiB),
             expiry: h.expire ? h.expire * 1000 : l.expires_at,
             status: l.status,
           }
-        : pooled
-          ? vpnUsage(l, { up: 0, down: 0, total: 0, expiryTime: 0 })
-          : await usage(e, l);
-      return seal(e, JSON.stringify({ ...stats, raw, type }), key);
-    },
+        : await fallbackStats();
+      return { ...stats, raw, type };
+    }
+    if (!hwidBlocked) {
+      let uris: string[] = [];
+      try {
+        uris = await p.getSubLinks(l.sub_id);
+      } catch (err) {
+        if (missingRoute(err) && l.external_client_id) {
+          try {
+            const client = await p.getClient(l.external_client_id);
+            if (client.subId === l.sub_id) {
+              uris = await p.getClientLinks(l.external_client_id);
+            }
+          } catch {
+            // Fall through to 502 diagnostic log.
+          }
+        }
+      }
+      if (uris.length > 0) {
+        const stats = await fallbackStats();
+        return {
+          ...stats,
+          raw: b64(uris.join("\n")),
+          type: "text/plain; charset=utf-8",
+        };
+      }
+    }
+    console.warn({
+      event: "sub-upstream-failed",
+      panelId: l.panel_id,
+      reason: lastReason,
+      hwidBlocked,
+    });
+    throw new Problem("upstream", 502);
+  };
+  if (clientHeaders?.hwid) return load();
+  const sealed = await cache(
+    e,
+    key,
+    async () => seal(e, JSON.stringify(await load()), key),
     60,
   );
   return JSON.parse(await open(e, sealed, key)) as Part;
@@ -603,8 +736,10 @@ function rawResponse(
     "Content-Type":
       single && parts[0].type.includes("application/json")
         ? "application/json"
-        : "text/plain; charset=utf-8",
-    "subscription-userinfo": `upload=${shared?.up ?? sum("up")}; download=${shared?.down ?? sum("down")}; total=${shared?.total ?? (parts.some((x) => !x.total) ? 0 : sum("total"))}; expire=${ends.length ? Math.floor(Math.min(...ends) / 1000) : 0}`,
+        : single && /yaml/i.test(parts[0].type)
+          ? "application/yaml; charset=utf-8"
+          : "text/plain; charset=utf-8",
+    "subscription-userinfo": `upload=${Math.max(0, Math.round(shared?.up ?? sum("up")))}; download=${Math.max(0, Math.round(shared?.down ?? sum("down")))}; total=${Math.max(0, Math.round(shared?.total ?? (parts.some((x) => !x.total) ? 0 : sum("total"))))}; expire=${ends.length ? Math.max(0, Math.floor(Math.min(...ends) / 1000)) : 0}`,
     "profile-title": "base64:" + b64(s.dsub_brand || s.store_name),
     "profile-web-page-url": url,
     "support-url": support,
@@ -1275,7 +1410,7 @@ function renderPortalPage(opts: {
         ? supportButton("action-card renew", "action-label")
         : renewButton("action-card renew", "action-label")
     }
-    <button type="button" class="action-card link" id="btnCopySub" data-sub-url="${esc(url)}">
+    <button type="button" class="action-card link" id="btnCopySub" data-sub-url="${esc(url)}"${hasVpn ? "" : " disabled"}>
       ${I.link}<span class="action-label" id="lblCopySub">${esc(t.copySubLink)}</span>
     </button>
     ${
@@ -1448,13 +1583,35 @@ export async function portal(c: C) {
   const dns = items.filter(
     (l) => l.kind === "dn3-ui" && l.status !== "deleted",
   );
+  const sanitizeClientHeader = (name: string) => {
+    const raw = c.req.header(name);
+    if (!raw) return undefined;
+    const clean = raw.replace(/[\r\n]/g, "").trim().slice(0, 256);
+    return clean || undefined;
+  };
+  const clientHeaders: ClientSubHeaders | undefined = !page
+    ? {
+        hwid: sanitizeClientHeader("x-hwid"),
+        deviceOs: sanitizeClientHeader("x-device-os"),
+        verOs: sanitizeClientHeader("x-ver-os"),
+        deviceModel: sanitizeClientHeader("x-device-model"),
+      }
+    : undefined;
+  const rawBundledVpn = !page && vpn.length > 0;
   const [vp, dnsResults] = await Promise.all([
     Promise.allSettled(
       vpn.map(async (l) => {
         const p = await provider(e, l.panel_id);
         check(p.kind === "3x-ui");
         const [part, tr] = await Promise.all([
-          upstream(e, l, p, page || vpn.length > 1 ? "v2rayNG" : ua, pooled),
+          upstream(
+            e,
+            l,
+            p,
+            page || vpn.length > 1 ? "v2rayNG" : ua,
+            pooled,
+            clientHeaders,
+          ),
           pooled && l.external_client_id
             ? p.getClientTraffic(l.external_client_id, l.counter_bytes).catch(() => null)
             : null,
@@ -1470,6 +1627,32 @@ export async function portal(c: C) {
       (page || !vpn.length || pooled ? dns : []).map(async (l) => {
         const p = await provider(e, l.panel_id);
         check(p.kind === "dn3-ui");
+        if (rawBundledVpn) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const client = l.external_client_id
+            ? await Promise.race([
+                p.linkedClient(l.external_client_id, l.client_name),
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => reject(new Problem("upstream", 502)), 3000);
+                }),
+              ]).finally(() => {
+                if (timer !== undefined) clearTimeout(timer);
+              })
+            : null;
+          check(!client || client.name === l.client_name, "upstream");
+          const displayLink = !client && l.external_client_id && l.status === "active"
+            ? { ...l, status: "pending_ip", ip_expires_at: 0 }
+            : l;
+          return {
+            l: displayLink,
+            kariz: p.publicEndpoints.kariz,
+            stats: dnsUsage(displayLink, client),
+            ips: client?.ips ?? [],
+            addresses: {} as Record<string, string>,
+            entries: [] as DnsEndpointView[],
+            groups: [] as string[],
+          };
+        }
         const [meta, client] = await Promise.all([
           dnsMeta(e, l.panel_id, p),
           l.external_client_id ? p.linkedClient(l.external_client_id, l.client_name) : null,

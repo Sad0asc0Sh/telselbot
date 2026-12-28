@@ -234,16 +234,31 @@ function confirmDialog(messageKey, onConfirm, danger = false, literalWord = "") 
 }
 async function copyWithFeedback(text, el) {
   try {
-    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
-    else {
+    let copied = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        // Fall back for restricted WebViews (e.g. Telegram / older Android).
+      }
+    }
+    if (!copied) {
       const ta = document.createElement("textarea");
       ta.value = text;
+      ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
       ta.style.opacity = "0";
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
-      document.execCommand("copy");
+      ta.setSelectionRange(0, text.length);
+      copied = document.execCommand("copy");
       ta.remove();
+      if (!copied) {
+        notice("error", true);
+        return;
+      }
     }
     if (el) {
       const prev = el.innerHTML;
@@ -1096,7 +1111,7 @@ function ordersTable(list, manage = false) {
       if (manage) {
         if (o.archived_at) {
           actions += btn("restore", () => write("order_restore", { id: o.id }), "soft btn-sm");
-        } else if (["fulfilled", "rejected"].includes(o.status)) {
+        } else if (o.status === "rejected") {
           actions += btn("delete", () => confirmDialog("orderArchiveHint", () => write("order_archive", { id: o.id }), true), "danger btn-sm");
         } else if (o.status === "pending" && o.method === "card") {
           actions += btn("orderCancel", () => confirmDialog("orderCancelHint", () => write("order_cancel", { id: o.id }), true), "danger btn-sm");
