@@ -150,10 +150,8 @@ async function provision(
         subId: l.sub_id,
         expiresAt: l.expires_at,
       });
-    if (exists && s.plan.user_limit) {
-      await p.requireIpLimit();
+    if (exists && s.plan.user_limit)
       await p.verifyLimits(l.client_name, l.sub_id, s.plan.user_limit);
-    }
     await run(
       e,
       `UPDATE subscription_links SET external_client_id=client_name,status='active',quota_paused=? WHERE id=?`,
@@ -264,7 +262,6 @@ async function provision(
   if (step?.status !== "updated") {
     if (p.kind === "3x-ui" && s.plan.user_limit) {
       check(l.sub_id, "conflict");
-      await p.requireIpLimit();
       await p.applyRenewal(id, q, s.plan.user_limit);
       await p.verifyLimits(id, l.sub_id, s.plan.user_limit);
     } else await p.applyRenewal(id, q);

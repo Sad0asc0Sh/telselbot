@@ -5,7 +5,7 @@ import { app } from "../src";
 import { one, rows, run, type Env } from "../src/core";
 import { adjust } from "../src/financial";
 import { checkout } from "../src/payments";
-import { service } from "../src/payments/fulfill";
+import { finalizePaidOrder, service } from "../src/payments/fulfill";
 import { adminRead, savePlan } from "../src/services/admin";
 import { decideDevice } from "../src/services/device-access";
 import { shortPortal } from "../src/services/portal-access";
@@ -90,7 +90,7 @@ async function pending(e: Env) {
   return record!.challenge;
 }
 
-it("validates limits, checks server capability and keeps the purchase limit on renewal", async () => {
+it("validates the limit and keeps the purchase limit on renewal without requiring a status probe", async () => {
   const { e, sub, mock } = await fixture(17);
   expect(sub.user_limit).toBe(17);
   expect(mock.vpn()).toMatchObject({ limitIp: 17, limitHwid: 17 });
@@ -107,15 +107,12 @@ it("validates limits, checks server capability and keeps the purchase limit on r
   expect(renewed.status).toBe("fulfilled");
   expect(mock.vpn()).toMatchObject({ limitIp: 17, limitHwid: 17 });
   expect((await service(e, sub.id)).user_limit).toBe(17);
-  vi.stubGlobal("fetch", async () =>
-    Response.json({ success: true, obj: { usable: false } }),
+  expect(mock.calls.some((c) => c.path === "/server/fail2banStatus")).toBe(
+    false,
   );
-  await expect(
-    checkout(e, 1, { plan: sub.plan_id, method: "wallet", key: "down" }),
-  ).rejects.toThrow("ipLimitUnavailable");
 });
 
-it("saves and edits a limited plan independently of Fail2ban, but checks before charging", async () => {
+it("keeps a negative Fail2ban report advisory through checkout, renewal and approved downloads", async () => {
   const e = env();
   const mock = panels();
   await seed(e);
@@ -137,18 +134,86 @@ it("saves and edits a limited plan independently of Fail2ban, but checks before 
   await expect(adminRead(e, "ip_limit_check", "2")).resolves.toEqual({
     status: "fail2banDisabled",
   });
+  const order = await checkout(e, 1, {
+    plan: id,
+    method: "wallet",
+    key: "buy",
+  });
+  expect(order.status).toBe("fulfilled");
   await expect(
-    checkout(e, 1, { plan: id, method: "wallet", key: "blocked" }),
-  ).rejects.toThrow("ipLimitUnavailable");
+    checkout(e, 1, { subscription: order.id, method: "wallet", key: "renew" }),
+  ).resolves.toMatchObject({ status: "fulfilled" });
+  expect(mock.vpn()).toMatchObject({ limitIp: 2, limitHwid: 2 });
+  const sub = await service(e, order.id);
+  const raw = () =>
+    app.fetch(
+      new Request(e.PUBLIC_URL + "/s/" + sub.sub_token + "?raw=1", {
+        headers: { "x-hwid": "phone-01", "CF-Connecting-IP": "192.0.2.1" },
+      }),
+      e,
+    );
+  expect((await raw()).status).toBe(403);
+  expect(await decideDevice(e, await pending(e), 1, true)).toBe(true);
+  expect((await raw()).status).toBe(200);
+  expect(probe).toHaveBeenCalledTimes(1);
+});
+
+it("rejects missing or disabled inbounds before reserving a discount or debiting the wallet", async () => {
+  const e = env();
+  panels();
+  await seed(e);
+  await adjust(e, 1, 200, "fund");
+  const { id } = (await savePlan(e, { ...plan, user_limit: 1 })) as {
+    id: number;
+  };
+  await run(
+    e,
+    "INSERT INTO discount_codes(code,percent,max_uses) VALUES('SAVE',10,1)",
+  );
+  for (const inbounds of [[{ id: 2 }], [{ id: 2 }, { id: 3, enable: false }]]) {
+    panels({ inbounds });
+    await expect(
+      checkout(e, 1, {
+        plan: id,
+        method: "wallet",
+        key: "blocked",
+        discount: "SAVE",
+      }),
+    ).rejects.toThrow("upstream");
+  }
   expect(await one(e, "SELECT balance FROM users WHERE telegram_id=1")).toEqual(
     { balance: 200 },
   );
+  expect(await one(e, "SELECT uses FROM discount_codes")).toEqual({ uses: 0 });
   expect(await rows(e, "SELECT id FROM orders")).toEqual([]);
-  vi.stubGlobal("fetch", mock.api);
-  await expect(
-    checkout(e, 1, { plan: id, method: "wallet", key: "ready" }),
-  ).resolves.toMatchObject({ status: "fulfilled" });
-  expect(mock.vpn()).toMatchObject({ limitIp: 2, limitHwid: 2 });
+});
+
+it("keeps mismatched client limits blocked and recovers a paid order without charging or creating twice", async () => {
+  const e = env();
+  const mock = panels();
+  await seed(e);
+  await adjust(e, 1, 100, "fund");
+  await run(e, "UPDATE plans SET user_limit=1 WHERE id=1");
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const response = await mock.api(input, init);
+    if (input.endsWith("/clients/add")) mock.vpn().limitIp = 0;
+    return response;
+  });
+  const order = await checkout(e, 1, {
+    plan: 1,
+    method: "wallet",
+    key: "bad-limit",
+  });
+  expect(order.status).toBe("failed");
+  mock.vpn().limitIp = 1;
+  expect((await finalizePaidOrder(e, order.id, true)).status).toBe("fulfilled");
+  expect(mock.calls.filter((c) => c.path === "/clients/add")).toHaveLength(1);
+  expect(mock.calls.some((c) => c.path === "/server/fail2banStatus")).toBe(
+    false,
+  );
+  expect(
+    await rows(e, "SELECT id FROM transactions WHERE kind='debit'"),
+  ).toHaveLength(1);
 });
 
 it.each([

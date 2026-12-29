@@ -1639,10 +1639,7 @@ export async function portal(c: C) {
         check(p.kind === "3x-ui");
         if (sub.user_limit) {
           check(l.external_client_id && l.sub_id, "upstream", 502);
-          await Promise.all([
-            p.requireIpLimit(),
-            p.verifyLimits(l.external_client_id, l.sub_id, sub.user_limit),
-          ]);
+          await p.verifyLimits(l.external_client_id, l.sub_id, sub.user_limit);
         }
         const [part, tr] = await Promise.all([
           upstream(

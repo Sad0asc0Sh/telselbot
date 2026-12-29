@@ -141,14 +141,6 @@ export async function checkout(
       );
     }
     if (existingLimit !== undefined) plan.user_limit = existingLimit;
-    if (plan.user_limit) {
-      for (const target of targets) {
-        if (target.kind !== "3x-ui") continue;
-        const vpn = await provider(e, target.panel_id);
-        check(vpn.kind === "3x-ui");
-        await vpn.requireIpLimit();
-      }
-    }
     snapshot = JSON.stringify({ plan, targets, mode });
     amount = admin || plan.trial ? 0 : plan.price;
     if (input.discount && amount) {
@@ -161,6 +153,28 @@ export async function checkout(
       );
       check(code, "badDiscount");
       amount = Math.ceil((amount * (100 - code.percent)) / 100);
+    }
+    if (plan.user_limit) {
+      // Check the resources we will provision before reserving a discount or
+      // charging the wallet. The optional Fail2ban report is for admins only.
+      await Promise.all(
+        targets.map(async (target) => {
+          if (target.kind !== "3x-ui") return;
+          const vpn = await provider(e, target.panel_id);
+          check(vpn.kind === "3x-ui", "setup");
+          const ids = JSON.parse(target.inbound_ids);
+          check(Array.isArray(ids) && ids.length, "setup");
+          const inbounds = await vpn.listInbounds();
+          check(
+            Array.isArray(inbounds) &&
+              ids.every((id) =>
+                inbounds.some((i) => i.id === integer(id) && i.enable !== false),
+              ),
+            "upstream",
+            502,
+          );
+        }),
+      );
     }
   } else {
     check(

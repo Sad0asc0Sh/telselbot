@@ -329,6 +329,7 @@ it.skipIf(!existsSync(browserPath))(
       await p.check("dialog [name=ids1]");
       await p.check("dialog [name=panel2]");
       await p.locator("dialog #ipLimit2").getByText("The Fail2ban status endpoint is unavailable.", { exact: false }).waitFor();
+      expect(await p.locator("dialog #ipLimit2").innerText()).toContain("does not block purchases or renewals");
       await p.locator("dialog [name=ids2]").first().check();
       await p.locator("dialog button[type=submit]").click();
       await p.getByText("New bundle").waitFor();

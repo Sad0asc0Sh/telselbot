@@ -521,6 +521,30 @@ it("includes services and wallet in the inline main menu and ignores not-modifie
   ).toHaveLength(0);
 });
 
+it("completes a one-user card purchase with an empty wallet and no Fail2ban status endpoint", async () => {
+  const { e, click, send, api, vpn } = chat();
+  await seed(e);
+  await saveSettings(e, { card_number: "6037991122334455" });
+  await run(e, "UPDATE plans SET user_limit=1,price=34000 WHERE id=1");
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) =>
+    input.endsWith("/server/fail2banStatus")
+      ? new Response("", { status: 404 })
+      : api(input, init),
+  );
+  const methods = await click("choose:1");
+  const card = methods.reply_markup.inline_keyboard.flat()
+    .find((b: Button) => b.callback_data?.startsWith("pay:card:"));
+  const message = await click(card.callback_data);
+  expect(message.text).toContain("۳۴٬۰۰۰");
+  const order = await required<{ id: string; status: string }>(e, "SELECT id,status FROM orders WHERE method='card'");
+  expect(order.status).toBe("pending");
+  await send("ref-123");
+  await click("approve:" + order.id, 99);
+  expect(await required(e, "SELECT status FROM orders WHERE id=?", order.id)).toEqual({ status: "fulfilled" });
+  expect(vpn()).toMatchObject({ limitIp: 1, limitHwid: 1 });
+  expect(await required(e, "SELECT balance FROM users WHERE telegram_id=1")).toEqual({ balance: 0 });
+});
+
 it("validates discount codes interactively, keeps FSM on error, supports removal, and cancels pending card orders", async () => {
   const { e, send, click } = chat();
   await seed(e);

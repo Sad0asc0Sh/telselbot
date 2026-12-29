@@ -107,9 +107,6 @@ export class ThreeXUI
       return "fail2banUnknown";
     }
   }
-  async requireIpLimit() {
-    check((await this.ipLimitStatus()) === "fail2banReady", "ipLimitUnavailable", 503);
-  }
   async verifyLimits(email: string, subId: string, limit: number) {
     const client = await this.getClient(email);
     check(client.subId === subId && client.limitIp === limit && client.limitHwid === limit,
@@ -122,7 +119,6 @@ export class ThreeXUI
         p.days >= 0 &&
         p.gb >= 0,
     );
-    if (p.userLimit) await this.requireIpLimit();
     const id = crypto.randomUUID(),
       subId = p.subId || random(16);
     const expiryTime =
