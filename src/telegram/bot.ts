@@ -73,10 +73,14 @@ import {
   btn,
   copyBtn,
   escHtml,
+  INLINE_ONE_COL_MAX,
+  INLINE_TWO_COL_MAX,
+  inlineLabelWidth,
   joined,
   send,
   setMenuButton,
   telegram,
+  trimInlineLabel,
   urlBtn,
   type Button,
 } from "./api";
@@ -167,6 +171,19 @@ function formatVolume(gb: number, t: Settings) {
 
 function formatDuration(days: number, t: Settings) {
   return days ? `${days} ${t.days}` : t.unlimited;
+}
+
+function joinHtmlLines(header: string[], items: string[], maxLen = 4000) {
+  let out = header.join("\n");
+  for (let i = 0; i < items.length; i++) {
+    const next = out + "\n" + items[i];
+    if (next.length > maxLen) {
+      out += "\n…";
+      break;
+    }
+    out = next;
+  }
+  return out;
 }
 
 export async function processUpdate(e: Env, update: Update) {
@@ -1257,16 +1274,42 @@ async function handle(
         WHERE o.telegram_id=? ORDER BY o.created_at DESC LIMIT 15`,
       uid,
     );
+    const entries = list.map((o) => {
+      const title = o.plan_name || orderKindLabel(o.kind);
+      const amountText = `${o.amount.toLocaleString(u.lang)} ${t.toman}`;
+      const statusText = t[o.status] || o.status;
+      const fullLabel = `${statusDot(o.status)} ${title} · ${amountText} · ${statusText}`;
+      return { o, title, amountText, statusText, fullLabel };
+    });
+    const useOrderCatalog = entries.some(
+      (x) => inlineLabelWidth(x.fullLabel) > INLINE_ONE_COL_MAX,
+    );
+    const intro = isFa
+      ? "برای مشاهده جزئیات، ارسال رسید یا لغو، یک سفارش را انتخاب کنید:"
+      : "Select an order for details, receipt submission, or cancellation:";
+    const body = !entries.length
+      ? `◌ ${escHtml(t.nothing)}`
+      : useOrderCatalog
+        ? joinHtmlLines(
+            [`🧾 <b>${escHtml(t.myOrders)}</b>`, DIV, intro],
+            entries.map((x, i) => {
+              const num = (i + 1).toLocaleString(u.lang);
+              return `${statusDot(x.o.status)} <b>${num}.</b> ${escHtml(x.title)} · <b>${escHtml(x.amountText)}</b> · ${escHtml(x.statusText)}`;
+            }),
+          )
+        : `🧾 <b>${escHtml(t.myOrders)}</b>\n${DIV}\n${intro}`;
     return say(
-      list.length
-        ? `🧾 <b>${escHtml(t.myOrders)}</b>\n${DIV}\n${isFa ? "برای مشاهده جزئیات، ارسال رسید یا لغو، یک سفارش را انتخاب کنید:" : "Select an order for details, receipt submission, or cancellation:"}`
-        : `◌ ${escHtml(t.nothing)}`,
-      list.map((o) => [
-        btn(
-          `${statusDot(o.status)} ${o.plan_name || orderKindLabel(o.kind)} · ${o.amount.toLocaleString(u.lang)} ${t.toman} · ${t[o.status] || o.status}`,
-          "order:" + o.id,
-        ),
-      ]),
+      body,
+      entries.map((x, i) => {
+        if (!useOrderCatalog) return [btn(x.fullLabel, "order:" + x.o.id)];
+        const num = (i + 1).toLocaleString(u.lang);
+        return [
+          btn(
+            trimInlineLabel(`${statusDot(x.o.status)} ${num}. ${x.title}`),
+            "order:" + x.o.id,
+          ),
+        ];
+      }),
       { inline: true, nav: backTo("acct", t.accountHub) },
     );
   }
@@ -1457,35 +1500,75 @@ async function handle(
           )
         : null;
     const split = s.buy_product_layout === "split" && action !== "trial";
-    const rowsKb: Button[][] = plans.map((p) => {
+    const isInlineMenu = !tapped || action === "trial";
+    const items = plans.map((p) => {
       const cbTarget = (p.trial ? "try:" : "plan:") + p.id;
       const spec = `${formatVolume(p.volume_gb, t)} · ${formatDuration(p.duration_days, t)}`;
       const priceLabel = p.trial
         ? `${t.free} (${spec})`
         : `${p.price.toLocaleString(u.lang)} ${t.toman}`;
-      if (split)
-        return [
-          btn(`✅ ${p.name}${p.user_limit ? " · 👥 " + p.user_limit : ""}`, cbTarget),
-          btn(`💰 ${priceLabel}`, cbTarget, "primary"),
-        ];
-      return [
-        btn(
-          `${p.trial ? "🧪" : "✅"} ${p.name}${p.user_limit ? " · 👥 " + p.user_limit : ""} - ${priceLabel}`,
-          cbTarget,
-        ),
-      ];
+      const badge = p.trial ? "🧪" : "✅";
+      const limitSuffix = p.user_limit ? " · 👥 " + p.user_limit : "";
+      const nameBtnText = `${badge} ${p.name}${limitSuffix}`;
+      const priceBtnText = `💰 ${priceLabel}`;
+      const classicBtnText = `${nameBtnText} - ${priceLabel}`;
+      return {
+        p,
+        cbTarget,
+        spec,
+        priceLabel,
+        badge,
+        limitSuffix,
+        nameBtnText,
+        priceBtnText,
+        classicBtnText,
+      };
     });
+    const useInlineCatalog =
+      isInlineMenu &&
+      items.length > 0 &&
+      (split
+        ? items.some(
+            (x) =>
+              inlineLabelWidth(x.nameBtnText) > INLINE_TWO_COL_MAX ||
+              inlineLabelWidth(x.priceBtnText) > INLINE_TWO_COL_MAX,
+          )
+        : items.some(
+            (x) => inlineLabelWidth(x.classicBtnText) > INLINE_ONE_COL_MAX,
+          ));
     const title =
       action === "trial"
         ? `🧪 <b>${escHtml(t.trial)}</b>`
         : `📦 <b>${escHtml(catRow?.name || t.plans)}</b>`;
-    return say(
-      plans.length
-        ? `${title}\n${DIV}`
-        : `⚠️ ${escHtml(t[action === "trial" ? "noTrials" : "noPlans"])}`,
-      rowsKb,
-      { nav: action === "trial" ? home : backTo("buy", t.categories) },
-    );
+    const rowsKb: Button[][] = useInlineCatalog
+      ? items.map((x, i) => {
+          const num = (i + 1).toLocaleString(u.lang);
+          const label = `${x.badge} ${num}. ${x.p.name}${x.limitSuffix}`;
+          return [btn(trimInlineLabel(label), x.cbTarget)];
+        })
+      : items.map((x) => {
+          if (split)
+            return [
+              btn(x.nameBtnText, x.cbTarget),
+              btn(x.priceBtnText, x.cbTarget, "primary"),
+            ];
+          return [btn(x.classicBtnText, x.cbTarget)];
+        });
+    const body = !items.length
+      ? `⚠️ ${escHtml(t[action === "trial" ? "noTrials" : "noPlans"])}`
+      : useInlineCatalog
+        ? joinHtmlLines(
+            [title, DIV],
+            items.map((x, i) => {
+              const num = (i + 1).toLocaleString(u.lang);
+              const priceIcon = x.p.trial ? "🎁" : "💰";
+              return `<b>${num}.</b> ${escHtml(x.p.name)}${escHtml(x.limitSuffix)}\n   ${priceIcon} <b>${escHtml(x.priceLabel)}</b>`;
+            }),
+          )
+        : `${title}\n${DIV}`;
+    return say(body, rowsKb, {
+      nav: action === "trial" ? home : backTo("buy", t.categories),
+    });
   }
 
   if (action === "try") return pay({ plan: integer(a), method: "trial", key });
@@ -1706,25 +1789,52 @@ async function handle(
     const nameCounts = new Map<string, number>();
     for (const x of list)
       nameCounts.set(x.name, (nameCounts.get(x.name) || 0) + 1);
+    const serviceItems = list.map((x) => {
+      const dup = (nameCounts.get(x.name) || 0) > 1;
+      const tag = dup ? ` #${x.id.slice(0, 4)}` : "";
+      const statusText = t[x.status] || x.status;
+      const fullLabel = `${statusDot(x.status)} ${x.name}${tag} · ${statusText}`;
+      return { x, tag, statusText, fullLabel };
+    });
+    const useServiceCatalog =
+      !tapped &&
+      serviceItems.some(
+        (item) => inlineLabelWidth(item.fullLabel) > INLINE_ONE_COL_MAX,
+      );
     const extraButtons: Button[][] = [];
     if (person === uid && pendingCount?.n) {
       extraButtons.push([
         btn(`⏳ ${t.pendingOrders} (${pendingCount.n})`, "orders", "primary"),
       ]);
     }
+    const intro = isFa
+      ? "یکی از سرویس‌ها را برای مشاهده جزئیات انتخاب کنید:"
+      : "Select a service to view details:";
+    const body = !serviceItems.length
+      ? `◌ ${escHtml(t.nothing)}`
+      : useServiceCatalog
+        ? joinHtmlLines(
+            [`📦 <b>${escHtml(t.services)}</b>`, DIV, intro],
+            serviceItems.map((item, i) => {
+              const num = (i + 1).toLocaleString(u.lang);
+              return `${statusDot(item.x.status)} <b>${num}.</b> ${escHtml(item.x.name)}${escHtml(item.tag)} · ${escHtml(item.statusText)}`;
+            }),
+          )
+        : `📦 <b>${escHtml(t.services)}</b>\n${DIV}\n${intro}`;
     return say(
-      list.length
-        ? `📦 <b>${escHtml(t.services)}</b>\n${DIV}\n${isFa ? "یکی از سرویس‌ها را برای مشاهده جزئیات انتخاب کنید:" : "Select a service to view details:"}`
-        : `◌ ${escHtml(t.nothing)}`,
+      body,
       [
         ...extraButtons,
-        ...list.map((x) => {
-          const dup = (nameCounts.get(x.name) || 0) > 1;
-          const tag = dup ? ` #${x.id.slice(0, 4)}` : "";
+        ...serviceItems.map((item, i) => {
+          if (!useServiceCatalog)
+            return [btn(item.fullLabel, "service:" + item.x.id)];
+          const num = (i + 1).toLocaleString(u.lang);
           return [
             btn(
-              `${statusDot(x.status)} ${x.name}${tag} · ${t[x.status] || x.status}`,
-              "service:" + x.id,
+              trimInlineLabel(
+                `${statusDot(item.x.status)} ${num}. ${item.x.name}${item.tag}`,
+              ),
+              "service:" + item.x.id,
             ),
           ];
         }),
@@ -2057,12 +2167,24 @@ async function handle(
     const onlineByPanel = new Map(onlineMaps);
     const pooled = sub.quota_bytes !== null;
     const kb: Button[][] = [];
+    const inqNotes: string[] = [];
+    const pushPair = (label: string, value: string) => {
+      if (
+        inlineLabelWidth(label) <= INLINE_TWO_COL_MAX &&
+        inlineLabelWidth(value) <= INLINE_TWO_COL_MAX
+      ) {
+        kb.push([btn(label, "noop"), btn(value, "noop")]);
+        return;
+      }
+      const combined = `${label}: ${value}`;
+      if (inlineLabelWidth(combined) > INLINE_ONE_COL_MAX) {
+        inqNotes.push(`${escHtml(label)}: <b>${escHtml(value)}</b>`);
+      }
+      kb.push([btn(trimInlineLabel(combined), "noop")]);
+    };
     if (metaRow) {
-      kb.push([btn("🎫 " + t.plan, "noop"), btn(metaRow.name, "noop")]);
-      kb.push([
-        btn("🗓 " + t.purchaseDate, "noop"),
-        btn(fmtDate(metaRow.created_at), "noop"),
-      ]);
+      pushPair("🎫 " + t.plan, metaRow.name);
+      pushPair("🗓 " + t.purchaseDate, fmtDate(metaRow.created_at));
     }
     if (pooled) {
       const q = sharedUsage(sub.quota_bytes!, values);
@@ -2073,15 +2195,13 @@ async function handle(
       const qRem = q.total
         ? formatBytesSmart(Math.max(0, q.total - qUsed), GiB, isFa)
         : t.unlimited;
-      kb.push(
-        [btn("📊 " + t.sharedQuota, "noop"), btn(qTotal, "noop")],
-        [btn("📉 " + t.used, "noop"), btn(formatBytesSmart(qUsed, GiB, isFa), "noop")],
-        [btn("🪫 " + t.remaining, "noop"), btn(qRem, "noop")],
-      );
+      pushPair("📊 " + t.sharedQuota, qTotal);
+      pushPair("📉 " + t.used, formatBytesSmart(qUsed, GiB, isFa));
+      pushPair("🪫 " + t.remaining, qRem);
     }
     for (const { l, stats: v } of values) {
       if (!v) {
-        kb.push([btn("📡 " + l.kind, "noop"), btn("🔴 " + t.offline, "noop")]);
+        pushPair("📡 " + l.kind, "🔴 " + t.offline);
         continue;
       }
       const unit = l.kind === "3x-ui" || pooled ? GiB : GB;
@@ -2098,10 +2218,7 @@ async function handle(
             : l.kind === "dn3-ui" && l.duration_days
               ? `${l.duration_days} ${t.days} (${t.afterIp})`
               : t.unlimited;
-      kb.push([
-        btn("⚡️ " + l.kind, "noop"),
-        btn(`${statusDot(v.status)} ${t[v.status] || v.status}`, "noop"),
-      ]);
+      pushPair("⚡️ " + l.kind, `${statusDot(v.status)} ${t[v.status] || v.status}`);
       if (l.kind === "3x-ui" && l.external_client_id) {
         const onlineSet = onlineByPanel.get(l.panel_id);
         const onlineText =
@@ -2110,46 +2227,36 @@ async function handle(
             : onlineSet.has(l.external_client_id)
               ? `🟢 ${t.onlineNow}`
               : `⚪️ ${t.offlineNow}`;
-        kb.push([btn("📡 " + t.liveConnection, "noop"), btn(onlineText, "noop")]);
+        pushPair("📡 " + t.liveConnection, onlineText);
       }
       if (l.kind === "dn3-ui") {
-        kb.push([
-          btn("🌐 " + t.registered, "noop"),
-          btn(l.client_ip || t.ipUnsetShort, "noop"),
-        ]);
+        pushPair("🌐 " + t.registered, l.client_ip || t.ipUnsetShort);
         if (l.ip_expires_at > 0) {
-          kb.push([
-            btn("⏱ " + t.ipLeaseEnds, "noop"),
-            btn(fmtDate(l.ip_expires_at, true), "noop"),
-          ]);
+          pushPair("⏱ " + t.ipLeaseEnds, fmtDate(l.ip_expires_at, true));
         }
       }
-      kb.push(
-        [btn("⬆️ " + t.upload, "noop"), btn(formatBytesSmart(v.up, unit, isFa), "noop")],
-        [
-          btn("⬇️ " + t.downloadLabel, "noop"),
-          btn(formatBytesSmart(v.down, unit, isFa), "noop"),
-        ],
-        ...(!pooled
-          ? [
-              [
-                btn("🔋 " + t.total, "noop"),
-                btn(
-                  v.total ? formatBytesSmart(v.total, unit, isFa) : t.unlimited,
-                  "noop",
-                ),
-              ],
-              [btn("🪫 " + t.remaining, "noop"), btn(rem, "noop")],
-            ]
-          : []),
-        [btn("📅 " + t.expires, "noop"), btn(exp, "noop")],
-      );
+      pushPair("⬆️ " + t.upload, formatBytesSmart(v.up, unit, isFa));
+      pushPair("⬇️ " + t.downloadLabel, formatBytesSmart(v.down, unit, isFa));
+      if (!pooled) {
+        pushPair(
+          "🔋 " + t.total,
+          v.total ? formatBytesSmart(v.total, unit, isFa) : t.unlimited,
+        );
+        pushPair("🪫 " + t.remaining, rem);
+      }
+      pushPair("📅 " + t.expires, exp);
     }
     kb.push([btn("♻️ " + t.refresh, "inq:" + a)]);
-    return say(`📋 <b>${escHtml(t.inquiry)}</b>`, kb, {
-      inline: true,
-      nav: backTo("service:" + a),
-    });
+    return say(
+      inqNotes.length
+        ? joinHtmlLines([`📋 <b>${escHtml(t.inquiry)}</b>`, DIV], inqNotes)
+        : `📋 <b>${escHtml(t.inquiry)}</b>`,
+      kb,
+      {
+        inline: true,
+        nav: backTo("service:" + a),
+      },
+    );
   }
 
   if (action === "tclose" || action === "treopen") {

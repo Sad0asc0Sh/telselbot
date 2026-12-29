@@ -41,6 +41,72 @@ export const escHtml = (value: unknown) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
+// Telegram inline buttons are single-line and evenly split row width, so on
+// mobile (~360dp) 2-column buttons clip near ~20 visual units and full-width
+// buttons fit ~38 visual units.
+export const INLINE_ONE_COL_MAX = 38;
+export const INLINE_TWO_COL_MAX = 19;
+const graphemeSegmenter = new Intl.Segmenter(undefined, {
+  granularity: "grapheme",
+});
+const ZERO_WIDTH_RE = /^[\u200B-\u200F\u2060\uFE0E\uFE0F]+$/;
+const WIDE_GRAPHEME_RE =
+  /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3|\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u;
+const NARROW_CHAR_RE = /^[ \t.,:;!'|()[\]{}·٬،\-/\\]$/;
+
+export function inlineLabelWidth(text: string): number {
+  let width = 0;
+  for (const { segment } of graphemeSegmenter.segment(text)) {
+    if (ZERO_WIDTH_RE.test(segment)) continue;
+    else if (WIDE_GRAPHEME_RE.test(segment)) width += 2;
+    else if (NARROW_CHAR_RE.test(segment)) width += 0.6;
+    else width += 1;
+  }
+  return width;
+}
+
+export function trimInlineLabel(
+  text: string,
+  maxWidth = INLINE_ONE_COL_MAX,
+): string {
+  if (inlineLabelWidth(text) <= maxWidth) return text;
+  const limit = Math.max(1, maxWidth - 1);
+  let width = 0;
+  let out = "";
+  for (const { segment } of graphemeSegmenter.segment(text)) {
+    const segWidth = ZERO_WIDTH_RE.test(segment)
+      ? 0
+      : WIDE_GRAPHEME_RE.test(segment)
+        ? 2
+        : NARROW_CHAR_RE.test(segment)
+          ? 0.6
+          : 1;
+    if (width + segWidth > limit) break;
+    out += segment;
+    width += segWidth;
+  }
+  const trimmed = out.replace(/[\s·\-|/(]+$/, "") || out.trimEnd();
+  return trimmed + "…";
+}
+
+export function fitInlineButtons(buttons: Button[][]): Button[][] {
+  const result: Button[][] = [];
+  for (const row of buttons) {
+    if (row.length === 0) continue;
+    if (row.length === 1) {
+      result.push(row);
+      continue;
+    }
+    const maxPerButton = Math.floor(INLINE_ONE_COL_MAX / row.length);
+    if (row.every((b) => inlineLabelWidth(b.text) <= maxPerButton)) {
+      result.push(row);
+    } else {
+      for (const b of row) result.push([b]);
+    }
+  }
+  return result;
+}
+
 class TelegramError extends Problem {
   constructor(public description = "") {
     super("upstream", 502);
@@ -121,8 +187,9 @@ export async function send(
     kb: Button[][],
     pm: "HTML" | null | undefined,
     isEdit: boolean,
-  ) =>
-    photo
+  ) => {
+    const inlineKb = opts.replyKeyboard ? kb : fitInlineButtons(kb);
+    return photo
       ? {
           chat_id: id,
           ...(opts.threadId ? { message_thread_id: opts.threadId } : {}),
@@ -131,7 +198,7 @@ export async function send(
           ...(pm ? { parse_mode: pm } : {}),
           ...(opts.protect_content ? { protect_content: true } : {}),
           ...(opts.silent ? { disable_notification: true } : {}),
-          reply_markup: { inline_keyboard: kb },
+          reply_markup: { inline_keyboard: inlineKb },
         }
       : {
           chat_id: id,
@@ -154,8 +221,9 @@ export async function send(
                 resize_keyboard: true,
                 one_time_keyboard: opts.replyKeyboard === "step",
               }
-            : { inline_keyboard: kb },
+            : { inline_keyboard: inlineKb },
         };
+  };
   if (opts.edit && !photo && !opts.replyKeyboard) {
     try {
       return await telegram(e, "editMessageText", payload(buttons, mode, true));
@@ -223,7 +291,10 @@ export async function sendPhotoUpload(
   form.append("photo", file, "receipt.jpg");
   form.append("caption", caption.slice(0, 1024));
   form.append("parse_mode", "HTML");
-  form.append("reply_markup", JSON.stringify({ inline_keyboard: buttons }));
+  form.append(
+    "reply_markup",
+    JSON.stringify({ inline_keyboard: fitInlineButtons(buttons) }),
+  );
   let r = await fetch(
     "https://api.telegram.org/bot" + e.BOT_TOKEN + "/sendPhoto",
     { method: "POST", body: form, signal: AbortSignal.timeout(15000) },
@@ -236,7 +307,9 @@ export async function sendPhotoUpload(
     form.delete("parse_mode");
     form.set(
       "reply_markup",
-      JSON.stringify({ inline_keyboard: stripButtonExtras(buttons) }),
+      JSON.stringify({
+        inline_keyboard: fitInlineButtons(stripButtonExtras(buttons)),
+      }),
     );
     r = await fetch(
       "https://api.telegram.org/bot" + e.BOT_TOKEN + "/sendPhoto",

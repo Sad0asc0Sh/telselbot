@@ -4,7 +4,15 @@ import { required, rows, run } from "../src/core";
 import { adjust } from "../src/financial";
 import { checkout } from "../src/payments";
 import { adminWrite } from "../src/services/admin";
-import { setup, type Button } from "../src/telegram/api";
+import {
+  btn,
+  fitInlineButtons,
+  INLINE_ONE_COL_MAX,
+  inlineLabelWidth,
+  setup,
+  trimInlineLabel,
+  type Button,
+} from "../src/telegram/api";
 import { processUpdate } from "../src/telegram/bot";
 import { commandAction, telegramAction } from "../src/telegram/commands";
 import { env } from "./env";
@@ -690,4 +698,167 @@ it("supports admin user search, clickable select settings, and 2-step broadcast 
   expect(await rows(e, "SELECT body FROM broadcasts")).toEqual([
     { body: "Hello everyone!" },
   ]);
+});
+
+it("measures grapheme widths, trims cleanly, and expands only overflowing inline rows", () => {
+  // ZWNJ contributes zero width; emoji contributes 2 units.
+  expect(inlineLabelWidth("سرویس\u200cهای")).toBe(inlineLabelWidth("سرویسهای"));
+  expect(inlineLabelWidth("🛒")).toBe(2);
+  expect(inlineLabelWidth("🛒 A")).toBe(3.6);
+
+  // Leading numbering is preserved and emoji surrogate pairs are never split.
+  const longWithEmoji = "✅ ۱. " + "سرویس ویژه پرسرعت ".repeat(4) + "🚀🔥";
+  const trimmed = trimInlineLabel(longWithEmoji, 20);
+  expect(trimmed.startsWith("✅ ۱.")).toBe(true);
+  expect(trimmed.endsWith("…")).toBe(true);
+  expect(inlineLabelWidth(trimmed)).toBeLessThanOrEqual(20);
+  expect(() => encodeURIComponent(trimmed)).not.toThrow();
+
+  // Short 2-column rows stay 2-column; overflowing 2-column rows expand to 1-column.
+  const fitted = fitInlineButtons([
+    [btn("🌐 لینک اشتراک", "a"), btn("🔄 تمدید", "b")],
+    [
+      btn("🚫 قطع دسترسی و لینک جدید", "c"),
+      btn("🔴 غیرفعال‌سازی", "d"),
+    ],
+    [btn("یک دکمه تک", "e")],
+  ]);
+  expect(fitted).toHaveLength(4);
+  expect(fitted[0]).toHaveLength(2);
+  expect(fitted[1]).toHaveLength(1);
+  expect(fitted[1][0].callback_data).toBe("c");
+  expect(fitted[2]).toHaveLength(1);
+  expect(fitted[2][0].callback_data).toBe("d");
+  expect(fitted[3]).toHaveLength(1);
+});
+
+it("renders full inline plan catalogs when split or classic labels overflow while preserving reply keyboards", async () => {
+  const { e, send, tap, click, keyboard } = chat();
+  await seed(e);
+  await saveSettings(e, { buy_product_layout: "split" });
+
+  // Short plan names in split mode remain 2-column inline buttons with no duplicated catalog.
+  const shortInline = await click("cat:1");
+  const shortRows: Button[][] = shortInline.reply_markup.inline_keyboard;
+  expect(shortRows[0]).toHaveLength(2);
+  expect(shortRows[0][0].text).toContain("Plus");
+  expect(shortInline.text).not.toContain("<b>1.</b>");
+  expect(shortInline.text).not.toContain("<b>۱.</b>");
+
+  // Seed plans matching the screenshot (long Persian labels + user_limit = 1).
+  await run(e, "DELETE FROM plan_targets");
+  await run(e, "DELETE FROM plans");
+  const screenshotPlans = [
+    ["یک ماهه (20 گیگ|1 کاربره)", 340000, 20],
+    ["یک ماهه (50 گیگ|1 کاربره)", 650000, 50],
+    ["یک ماهه(100 گیگ|1 کاربره)", 799000, 100],
+  ] as const;
+  for (const [name, price, vol] of screenshotPlans) {
+    const info = await e.DB.prepare(
+      "INSERT INTO plans(category_id,name,price,volume_gb,duration_days,user_limit) VALUES(1,?,?,?,30,1) RETURNING id",
+    )
+      .bind(name, price, vol)
+      .first<{ id: number }>();
+    await run(
+      e,
+      "INSERT INTO plan_targets(plan_id,panel_id,inbound_ids) VALUES(?,2,'[2]')",
+      info!.id,
+    );
+  }
+
+  // Inline split catalog lists full names, limits, and prices in message body with 1 full-width button per plan.
+  const inlineCat = await click("cat:1");
+  const inlineRows: Button[][] = inlineCat.reply_markup.inline_keyboard;
+  for (const [name, price] of screenshotPlans) {
+    expect(inlineCat.text).toContain(name);
+    expect(inlineCat.text).toContain(price.toLocaleString("fa"));
+  }
+  expect(inlineCat.text).toContain("👥 1");
+  const planRows = inlineRows.slice(0, 3);
+  expect(planRows.every((r) => r.length === 1)).toBe(true);
+  for (let i = 0; i < screenshotPlans.length; i++) {
+    expect(planRows[i][0].text).toContain(screenshotPlans[i][0]);
+    expect(planRows[i][0].text).not.toContain("…");
+  }
+  for (const b of inlineRows.flat()) {
+    expect(inlineLabelWidth(b.text)).toBeLessThanOrEqual(INLINE_ONE_COL_MAX);
+  }
+
+  // Bottom reply keyboard navigation keeps the 2-column split layout untouched.
+  await send("/start");
+  await tap("خرید");
+  await tap("cat");
+  const kb = keyboard();
+  expect(kb[0]).toHaveLength(2);
+  expect(kb[0][0].text).toContain(screenshotPlans[0][0]);
+  expect(kb[0][1].text).toContain(screenshotPlans[0][1].toLocaleString("fa"));
+
+  // Classic mode with a long plan name + price (> 38 units) uses the numbered catalog inline,
+  // and ultra-long names (60+ chars) show unabbreviated in message text while button is trimmed.
+  await saveSettings(e, { buy_product_layout: "classic" });
+  const ultraLong =
+    "سرویس ویژه یک ماهه پرسرعت مخصوص گیم و استریم با پشتیبانی شبانه روزی";
+  expect(ultraLong.length).toBeGreaterThan(60);
+  const ultra = await e.DB.prepare(
+    "INSERT INTO plans(category_id,name,price,volume_gb,duration_days,user_limit) VALUES(1,?,990000,200,30,1) RETURNING id",
+  )
+    .bind(ultraLong)
+    .first<{ id: number }>();
+  await run(
+    e,
+    "INSERT INTO plan_targets(plan_id,panel_id,inbound_ids) VALUES(?,2,'[2]')",
+    ultra!.id,
+  );
+  const classicInline = await click("cat:1");
+  expect(classicInline.text).toContain(ultraLong);
+  const ultraBtn = classicInline.reply_markup.inline_keyboard
+    .flat()
+    .find((b: Button) => b.callback_data === "plan:" + ultra!.id)!;
+  expect(ultraBtn.text).toContain("…");
+  expect(inlineLabelWidth(ultraBtn.text)).toBeLessThanOrEqual(
+    INLINE_ONE_COL_MAX,
+  );
+});
+
+it("expands overflowing service card rows and combines wide live inquiry pairs into full-width rows", async () => {
+  const { e, click } = chat();
+  await seed(e, true);
+  const longPlanName = "یک ماهه (100 گیگ|1 کاربره) ویژه";
+  await run(
+    e,
+    "UPDATE plans SET name=? WHERE id=1",
+    longPlanName,
+  );
+  await adjust(e, 1, 500, "seed");
+  const order = await checkout(e, 1, {
+    plan: 1,
+    method: "wallet",
+    key: "wide-card",
+  });
+
+  // Service card keeps short 2-column rows side-by-side and expands overflowing rows.
+  const card = await click("service:" + order.id);
+  const cardRows: Button[][] = card.reply_markup.inline_keyboard;
+  const topRow = cardRows.find((r) =>
+    r.some((b) => b.text.includes("لینک اشتراک")),
+  )!;
+  expect(topRow).toHaveLength(2);
+  const cutRow = cardRows.find((r) =>
+    r.some((b) => b.text.includes("قطع دسترسی و لینک جدید")),
+  )!;
+  expect(cutRow).toHaveLength(1);
+  const reportRow = cardRows.find((r) =>
+    r.some((b) => b.text.includes("گزارش اختلال / پشتیبانی")),
+  )!;
+  expect(reportRow).toHaveLength(1);
+
+  // Live inquiry combines the overflowing plan row into a single full-width button.
+  const inq = await click("inq:" + order.id);
+  const inqRows: Button[][] = inq.reply_markup.inline_keyboard;
+  const planRow = inqRows.find((r) =>
+    r.some((b) => b.text.includes(longPlanName)),
+  )!;
+  expect(planRow).toHaveLength(1);
+  expect(planRow[0].text).toContain(longPlanName);
+  expect(planRow[0].text).toContain("طرح");
 });
